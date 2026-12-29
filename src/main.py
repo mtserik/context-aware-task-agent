@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from dotenv import load_dotenv
@@ -13,7 +14,7 @@ from src.services.registry import (
 )
 from src.services.reminder_worker import reminder_worker
 from src.services.heartbeat_worker import heartbeat_worker
-from src.api.routes import health_router, chat_router, sync_router, books_router
+from src.api.routes import health_router, chat_router, sync_router, books_router, desktop_ws_router
 
 load_dotenv()
 
@@ -52,33 +53,38 @@ async def lifespan(app: FastAPI):
         maeve = MaeveAgent(checkpointer=MemorySaver())
         set_maeve_agent(maeve)
 
-    # 2. Inicializa e inicia o Telegram Bot em background
-    try:
-        if telegram_bot.token:
-            tg_task = asyncio.create_task(telegram_bot.start_bot())
-            background_tasks.add(tg_task)
-            tg_task.add_done_callback(background_tasks.discard)
-            logger.info("🚀 Interface Telegram iniciada em background.")
-        else:
-            logger.warning("⚠️ TELEGRAM_BOT_TOKEN não configurado. Interface Telegram desativada.")
-    except Exception as e:
-        logger.error(f"❌ Erro ao iniciar Telegram: {e}")
+    disable_bg = os.getenv("MAEVE_DISABLE_BACKGROUND_WORKERS", "false").lower() == "true"
 
-    # 3. Inicia o Worker de Lembretes agendados e o Heartbeat Inteligente (Fase 3)
-    rem_task = asyncio.create_task(reminder_worker(telegram_bot, db_service))
-    background_tasks.add(rem_task)
-    rem_task.add_done_callback(background_tasks.discard)
+    if disable_bg:
+        logger.info("ℹ️ MAEVE_DISABLE_BACKGROUND_WORKERS=true: workers de background/Telegram desativados para execução local.")
+    else:
+        # 2. Inicializa e inicia o Telegram Bot em background
+        try:
+            if telegram_bot.token:
+                tg_task = asyncio.create_task(telegram_bot.start_bot())
+                background_tasks.add(tg_task)
+                tg_task.add_done_callback(background_tasks.discard)
+                logger.info("🚀 Interface Telegram iniciada em background.")
+            else:
+                logger.warning("⚠️ TELEGRAM_BOT_TOKEN não configurado. Interface Telegram desativada.")
+        except Exception as e:
+            logger.error(f"❌ Erro ao iniciar Telegram: {e}")
 
-    hb_task = asyncio.create_task(heartbeat_worker(telegram_bot, db_service))
-    background_tasks.add(hb_task)
-    hb_task.add_done_callback(background_tasks.discard)
+        # 3. Inicia o Worker de Lembretes agendados e o Heartbeat Inteligente (Fase 3)
+        rem_task = asyncio.create_task(reminder_worker(telegram_bot, db_service))
+        background_tasks.add(rem_task)
+        rem_task.add_done_callback(background_tasks.discard)
 
-    # 3.1 Auto-recovery de Operatives pendentes/interrompidos (Fase 2 — OpenJarvis)
-    from src.services.registry import get_operative_worker_service
-    op_worker = get_operative_worker_service()
-    op_rec_task = asyncio.create_task(op_worker.recover_pending_jobs())
-    background_tasks.add(op_rec_task)
-    op_rec_task.add_done_callback(background_tasks.discard)
+        hb_task = asyncio.create_task(heartbeat_worker(telegram_bot, db_service))
+        background_tasks.add(hb_task)
+        hb_task.add_done_callback(background_tasks.discard)
+
+        # 3.1 Auto-recovery de Operatives pendentes/interrompidos (Fase 2 — OpenJarvis)
+        from src.services.registry import get_operative_worker_service
+        op_worker = get_operative_worker_service()
+        op_rec_task = asyncio.create_task(op_worker.recover_pending_jobs())
+        background_tasks.add(op_rec_task)
+        op_rec_task.add_done_callback(background_tasks.discard)
 
     # 4. Inicia o MCP Session Manager para transporte HTTP Streamable
     from src.mcp.server import mcp
@@ -102,6 +108,7 @@ app.include_router(health_router)
 app.include_router(chat_router)
 app.include_router(sync_router)
 app.include_router(books_router)
+app.include_router(desktop_ws_router)
 
 # Mount MCP Remote Server (Transporte SSE com autenticação para Antigravity remoto)
 from src.mcp.server import get_mcp_asgi_app

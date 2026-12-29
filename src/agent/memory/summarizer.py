@@ -31,6 +31,16 @@ class RollingMemorySummarizer:
         self.llm = llm
         self.max_messages = max_messages_before_summary
         self.keep_count = messages_to_keep
+        # Cache do último resumo: (ids das mensagens já resumidas, texto do resumo)
+        self._cache_ids: Optional[Tuple[str, ...]] = None
+        self._cache_summary: Optional[str] = None
+
+    @staticmethod
+    def _msg_key(msg: BaseMessage) -> str:
+        mid = getattr(msg, "id", None)
+        if mid:
+            return str(mid)
+        return f"{type(msg).__name__}:{hash(RollingMemorySummarizer.extract_text(msg))}"
 
     @staticmethod
     def extract_text(msg: BaseMessage) -> str:
@@ -170,7 +180,7 @@ class RollingMemorySummarizer:
         )
 
         try:
-            res = await self.llm.ainvoke(prompt)
+            res = await self.llm.ainvoke(prompt, config={"tags": ["internal_summarizer"]})
             summary_text = self.extract_text(res)
             return summary_text.strip() if summary_text else self._heuristic_summary(older_messages, existing_summary)
         except Exception as e:
@@ -199,7 +209,24 @@ class RollingMemorySummarizer:
                 return [summary_msg] + cleaned_messages
             return cleaned_messages
 
-        # 2. Determina o ponto de corte seguro
+        # 2. Reaproveita o resumo em cache quando só surgiram poucas mensagens novas
+        # (ex.: iterações de tool-calling dentro do mesmo turno) — evita 1 chamada LLM de ~3s por iteração.
+        keys = tuple(self._msg_key(m) for m in cleaned_messages)
+        if self._cache_ids and self._cache_summary:
+            n_cached = len(self._cache_ids)
+            if (
+                len(keys) >= n_cached
+                and keys[:n_cached] == self._cache_ids
+                and (len(keys) - n_cached) <= self.keep_count + 8
+                and not (n_cached > 0 and isinstance(cleaned_messages[n_cached], ToolMessage) if n_cached < len(cleaned_messages) else False)
+            ):
+                recent_cached = cleaned_messages[n_cached:]
+                summary_msg = SystemMessage(
+                    content=f"# RESUMO CONSOLIDADO DO HISTÓRICO ANTERIOR:\n<resumo_sessao_consolidada>\n{self._cache_summary}\n</resumo_sessao_consolidada>"
+                )
+                return [summary_msg] + recent_cached
+
+        # 2b. Determina o ponto de corte seguro
         target_cutoff = max(1, len(cleaned_messages) - self.keep_count)
         split_idx = self._find_safe_split_index(cleaned_messages, target_cutoff)
 
@@ -219,6 +246,9 @@ class RollingMemorySummarizer:
         summary_msg = SystemMessage(
             content=f"# RESUMO CONSOLIDADO DO HISTÓRICO ANTERIOR:\n<resumo_sessao_consolidada>\n{consolidated_summary}\n</resumo_sessao_consolidada>"
         )
+
+        self._cache_ids = tuple(self._msg_key(m) for m in older_messages)
+        self._cache_summary = consolidated_summary
 
         logger.info(
             "🧠 [RollingMemorySummarizer]: Compactadas %d mensagens antigas em resumo de %d chars. Retidas %d mensagens recentes.",

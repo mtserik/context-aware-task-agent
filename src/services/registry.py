@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from src.domain.operatives import OperativeDomainService
     from src.domain.heartbeat import HeartbeatDomainService
     from src.services.operative_worker import OperativeWorkerService
+    from src.services.desktop_bridge import DesktopBridgeManager
+    from src.services.spotify import SpotifyService
     from src.agent.engine import MaeveAgent
 
 logger = logging.getLogger("ServiceRegistry")
@@ -34,6 +36,8 @@ _memory_evolution_service: Optional["MemoryEvolutionService"] = None
 _operative_domain_service: Optional["OperativeDomainService"] = None
 _operative_worker_service: Optional["OperativeWorkerService"] = None
 _heartbeat_service: Optional["HeartbeatDomainService"] = None
+_desktop_bridge: Optional["DesktopBridgeManager"] = None
+_spotify_service: Optional["SpotifyService"] = None
 _maeve_agent: Optional["MaeveAgent"] = None
 
 def get_obsidian_service() -> "ObsidianService":
@@ -140,6 +144,20 @@ def get_heartbeat_service() -> "HeartbeatDomainService":
         from src.domain.heartbeat import HeartbeatDomainService
         _heartbeat_service = HeartbeatDomainService()
     return _heartbeat_service
+
+def get_desktop_bridge() -> "DesktopBridgeManager":
+    global _desktop_bridge
+    if _desktop_bridge is None:
+        from src.services.desktop_bridge import DesktopBridgeManager
+        _desktop_bridge = DesktopBridgeManager()
+    return _desktop_bridge
+
+def get_spotify_service() -> "SpotifyService":
+    global _spotify_service
+    if _spotify_service is None:
+        from src.services.spotify import SpotifyService
+        _spotify_service = SpotifyService()
+    return _spotify_service
 
 def get_maeve_agent() -> Optional["MaeveAgent"]:
     global _maeve_agent

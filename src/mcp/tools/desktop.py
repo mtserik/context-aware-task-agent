@@ -5,10 +5,11 @@ Disponibiliza inicialização de aplicativos (Spotify, Obsidian, etc.),
 abertura de páginas no navegador e controle de mídia multimídia via MCP.
 """
 import logging
-from typing import Annotated
+from typing import Annotated, Optional
 
 from mcp.server.fastmcp import FastMCP
 from src.domain.desktop import DesktopDomainService
+from src.services.registry import get_spotify_service
 
 logger = logging.getLogger("MaeveMCP.tools.desktop")
 _desktop_service = DesktopDomainService()
@@ -28,7 +29,7 @@ def register_desktop_tools(mcp: FastMCP) -> None:
         app_name: Annotated[str, "Nome do aplicativo a iniciar (ex: 'spotify', 'obsidian', 'chrome')"],
     ) -> str:
         """Inicia um aplicativo local no desktop."""
-        res = _desktop_service.launch_app(app_name)
+        res = await _desktop_service.launch_app_async(app_name)
         return res.get("message", str(res))
 
     @mcp.tool(
@@ -42,7 +43,7 @@ def register_desktop_tools(mcp: FastMCP) -> None:
         url: Annotated[str, "URL completa a ser aberta no navegador"],
     ) -> str:
         """Abre uma URL no navegador padrão."""
-        res = _desktop_service.open_url(url)
+        res = await _desktop_service.open_url_async(url)
         return res.get("message", str(res))
 
     @mcp.tool(
@@ -56,5 +57,26 @@ def register_desktop_tools(mcp: FastMCP) -> None:
         action: Annotated[str, "Comando de mídia: 'play_pause', 'next', 'previous', 'volume_up', 'volume_down', 'mute'"],
     ) -> str:
         """Envia comandos multimídia no Windows."""
-        res = _desktop_service.control_media(action)
+        res = await _desktop_service.control_media_async(action)
+        return res.get("message", str(res))
+
+    @mcp.tool(
+        name="play_spotify",
+        description=(
+            "Busca e toca uma música, artista, álbum, playlist (prioriza playlists pessoais) "
+            "ou músicas curtidas no Spotify via Web API oficial (abre o app automaticamente se fechado). "
+            "Use item_type='current' para consultar o que está tocando agora."
+        ),
+    )
+    async def play_spotify(
+        query: Annotated[str, "Nome da música, artista, álbum ou playlist (opcional se item_type='liked' ou 'current')"] = "",
+        item_type: Annotated[str, "Tipo: 'track', 'artist', 'album', 'playlist', 'liked' ou 'current'"] = "track",
+        volume_percent: Annotated[Optional[int], "Volume opcional de 0 a 100"] = None,
+    ) -> str:
+        """Busca e reproduz conteúdo no Spotify via Web API."""
+        res = await get_spotify_service().play(
+            query=query,
+            item_type=item_type,
+            volume_percent=volume_percent,
+        )
         return res.get("message", str(res))

@@ -322,7 +322,7 @@ class FastMCPToolBridge:
             "operatives": ["dispatch_operative", "get_operative_status"],
             "heartbeat": ["heartbeat_status"],
             "smarthome": ["control_vacuum", "control_switch", "get_device_status"],
-            "desktop": ["launch_desktop_app", "open_browser_url", "control_media_player"],
+            "desktop": ["launch_desktop_app", "open_browser_url", "control_media_player", "play_spotify"],
             "chat": [],
         }
 

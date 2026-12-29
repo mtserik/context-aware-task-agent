@@ -1,0 +1,17 @@
+# Dependências exclusivas do cliente local Maeve Desktop (Windows + RTX 3060)
+# Mantidas isoladas do requirements.txt raiz para manter o container do Railway leve.
+websockets>=13.0
+httpx>=0.28.0
+python-dotenv>=1.0.0
+numpy>=1.26.0
+sounddevice>=0.5.0
+soundfile>=0.12.1
+edge-tts>=7.0.0
+openai>=1.50.0
+faster-whisper>=1.1.0
+nvidia-cublas-cu12
+nvidia-cudnn-cu12
+openwakeword>=0.6.0
+mss>=9.0.0
+opencv-python-headless>=4.10.0
+pillow>=11.0.0

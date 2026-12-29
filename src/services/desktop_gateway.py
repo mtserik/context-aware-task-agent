@@ -10,6 +10,7 @@ import os
 import sys
 import ctypes
 import logging
+import shutil
 import webbrowser
 import subprocess
 from typing import Dict, Any, Optional, List
@@ -46,6 +47,52 @@ class DesktopGatewayService:
     def __init__(self):
         self.is_windows = sys.platform == "win32"
 
+    def _resolve_windows_target(self, key: str, candidates: List[str]) -> str:
+        """Resolve caminhos reais no Windows (Spotify, Obsidian, VS Code, Chrome, Edge) ou fallback URI."""
+        appdata = os.environ.get("APPDATA", "")
+        localappdata = os.environ.get("LOCALAPPDATA", "")
+        known_paths: Dict[str, List[str]] = {
+            "spotify": [
+                os.path.join(appdata, "Spotify", "Spotify.exe"),
+                os.path.join(localappdata, "Microsoft", "WindowsApps", "Spotify.exe"),
+            ],
+            "obsidian": [
+                os.path.join(localappdata, "Programs", "Obsidian", "Obsidian.exe"),
+                r"C:\Program Files\Obsidian\Obsidian.exe",
+            ],
+            "vscode": [
+                os.path.join(localappdata, "Programs", "Microsoft VS Code", "Code.exe"),
+            ],
+            "chrome": [
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            ],
+            "edge": [
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            ],
+        }
+        uri_fallbacks: Dict[str, str] = {
+            "spotify": "spotify:",
+            "obsidian": "obsidian://",
+            "vscode": "vscode:",
+            "edge": "microsoft-edge:",
+        }
+
+        for path in known_paths.get(key, []):
+            if path and os.path.exists(path):
+                return path
+
+        for cand in candidates:
+            found = shutil.which(cand)
+            if found:
+                return found
+
+        if key in uri_fallbacks:
+            return uri_fallbacks[key]
+
+        return candidates[0]
+
     def launch_app(self, app_name: str) -> Dict[str, Any]:
         """Inicia um aplicativo autorizado a partir de sua chave ou nome na lista branca."""
         key = app_name.strip().lower()
@@ -65,12 +112,12 @@ class DesktopGatewayService:
                 "message": f"Aplicativo '{app_name}' não está na lista branca de segurança. Permitidos: {allowed_list}",
             }
 
-        executable = candidates[0]
         try:
             if self.is_windows:
-                subprocess.Popen(f"start {executable}", shell=True)
+                target = self._resolve_windows_target(key, candidates)
+                subprocess.Popen(f'start "" "{target}"', shell=True)
             else:
-                subprocess.Popen([executable])
+                subprocess.Popen([candidates[0]])
 
             return {
                 "success": True,
@@ -150,3 +197,88 @@ class DesktopGatewayService:
         except Exception as e:
             logger.error("Erro ao enviar comando de mídia %s: %s", action_clean, e)
             return {"success": False, "message": f"Erro ao controlar mídia: {str(e)}"}
+
+    # --- Variantes Assíncronas (despacham via DesktopBridge quando o cliente Windows está conectado) ---
+
+    async def launch_app_async(self, app_name: str) -> Dict[str, Any]:
+        """Valida whitelist e despacha para o cliente Windows conectado (ou executa localmente)."""
+        key = app_name.strip().lower()
+        candidates = ALLOWED_APPS.get(key)
+        if not candidates:
+            for k, val in ALLOWED_APPS.items():
+                if k in key or key in k:
+                    candidates = val
+                    key = k
+                    break
+        if not candidates:
+            allowed_list = ", ".join(ALLOWED_APPS.keys())
+            return {
+                "success": False,
+                "message": f"Aplicativo '{app_name}' não está na lista branca de segurança. Permitidos: {allowed_list}",
+            }
+
+        from src.services.registry import get_desktop_bridge
+
+        bridge = get_desktop_bridge()
+        if bridge.is_connected:
+            return await bridge.send_command("launch_app", {"app_name": key}, risk_tier="safe")
+
+        if self.is_windows:
+            return self.launch_app(key)
+
+        return {
+            "success": False,
+            "message": "Cliente Maeve Desktop (Windows) não está conectado no momento.",
+        }
+
+    async def open_url_async(self, url: str) -> Dict[str, Any]:
+        """Valida protocolo http(s) e despacha para o cliente Windows conectado (ou executa localmente)."""
+        url_clean = url.strip()
+        if not (url_clean.startswith("http://") or url_clean.startswith("https://")):
+            return {
+                "success": False,
+                "message": f"URL inválida: '{url}'. Deve começar com http:// ou https://.",
+            }
+
+        from src.services.registry import get_desktop_bridge
+
+        bridge = get_desktop_bridge()
+        if bridge.is_connected:
+            return await bridge.send_command("open_url", {"url": url_clean}, risk_tier="safe")
+
+        if self.is_windows:
+            return self.open_url(url_clean)
+
+        return {
+            "success": False,
+            "message": "Cliente Maeve Desktop (Windows) não está conectado no momento.",
+        }
+
+    async def control_media_async(self, action: str) -> Dict[str, Any]:
+        """Valida ação multimídia e despacha para o cliente Windows conectado (ou executa localmente)."""
+        action_clean = action.strip().lower()
+        valid_actions = {
+            "play", "pause", "play_pause", "next", "proxima",
+            "prev", "previous", "anterior", "stop",
+            "volume_up", "aumentar_volume", "volume_down", "diminuir_volume",
+            "mute", "mudo",
+        }
+        if action_clean not in valid_actions:
+            return {
+                "success": False,
+                "message": f"Ação de mídia '{action}' inválida. Suportadas: play_pause, next, previous, volume_up, volume_down, mute.",
+            }
+
+        from src.services.registry import get_desktop_bridge
+
+        bridge = get_desktop_bridge()
+        if bridge.is_connected:
+            return await bridge.send_command("control_media", {"action": action_clean}, risk_tier="safe")
+
+        if self.is_windows:
+            return self.control_media(action_clean)
+
+        return {
+            "success": False,
+            "message": "Cliente Maeve Desktop (Windows) não está conectado no momento.",
+        }

@@ -95,7 +95,7 @@ def create_mcp_server() -> FastMCP:
 
     logger.info(
         "Maeve FastMCP Server inicializado com %d tools, resources e prompts.",
-        27,
+        28,
     )
     return mcp
 

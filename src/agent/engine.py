@@ -126,6 +126,30 @@ def _apply_anthropic_history_cache(history: List[BaseMessage]) -> List[BaseMessa
     target_idx = len(new_history) - 2
     target_msg = new_history[target_idx]
 
+    # Preserva blocos multimodais (ex.: image_url de tela/webcam) em HumanMessage
+    if isinstance(target_msg, HumanMessage) and isinstance(target_msg.content, list):
+        has_image = any(
+            isinstance(blk, dict) and blk.get("type") in ("image", "image_url")
+            for blk in target_msg.content
+        )
+        if has_image:
+            updated_blocks = []
+            cache_added = False
+            for blk in target_msg.content:
+                if isinstance(blk, dict) and blk.get("type") == "text" and not cache_added:
+                    new_blk = dict(blk)
+                    new_blk["cache_control"] = {"type": "ephemeral"}
+                    updated_blocks.append(new_blk)
+                    cache_added = True
+                else:
+                    updated_blocks.append(blk)
+            new_history[target_idx] = HumanMessage(
+                content=updated_blocks,
+                additional_kwargs=getattr(target_msg, "additional_kwargs", {}),
+                id=getattr(target_msg, "id", None),
+            )
+            return new_history
+
     text = extract_text_from_message(target_msg)
     if not text:
         return history
@@ -201,6 +225,35 @@ def extract_text_from_message(data: Any) -> str:
         if "messages" in data and data["messages"]:
             return extract_text_from_message(data["messages"][-1])
     return str(data)
+
+
+def build_multimodal_human_message(
+    text: str,
+    image_base64: Optional[str] = None,
+    image_media_type: str = "image/jpeg",
+    user_id: str = "default",
+    chat_id: str = "desktop",
+) -> HumanMessage:
+    """
+    Constrói uma HumanMessage segura com suporte opcional a imagem (Screen/Webcam Vision).
+    Evita que dados base64 sejam concatenados em strings de roteamento ou RAG.
+    """
+    kwargs = {"user_id": user_id, "chat_id": chat_id}
+    if not image_base64:
+        return HumanMessage(content=text, additional_kwargs=kwargs)
+
+    clean_b64 = str(image_base64).strip()
+    if "," in clean_b64 and clean_b64.startswith("data:"):
+        clean_b64 = clean_b64.split(",", 1)[1].strip()
+
+    content_blocks = [
+        {"type": "text", "text": text},
+        {
+            "type": "image_url",
+            "image_url": {"url": f"data:{image_media_type};base64,{clean_b64}"},
+        },
+    ]
+    return HumanMessage(content=content_blocks, additional_kwargs=kwargs)
 
 # Resolução temporal ciente de fuso horário (America/Sao_Paulo)
 _resolve_temporal_context = resolve_temporal_context
@@ -378,7 +431,8 @@ class MaeveAgent:
                 "plan": None,
             }
 
-        text_clean = str(last_msg.content).strip().lower()
+        last_text = extract_text_from_message(last_msg)
+        text_clean = last_text.strip().lower()
         active_domain = state.get("active_domain") or state.get("current_intent")
 
         # Encontra a última mensagem da Maeve (assistente) antes da mensagem humana atual
@@ -530,7 +584,7 @@ class MaeveAgent:
 {thread_context}
 
         # Pedido Atual do Usuário:
-        "{last_msg.content}"
+        "{last_text}"
         """
 
         try:
@@ -644,7 +698,7 @@ class MaeveAgent:
         compacted_messages = await self.summarizer.compact_history(pruned_messages)
         final_messages = _sanitize_message_history(compacted_messages, limit=20)
         user_msg = next((m for m in reversed(final_messages) if isinstance(m, HumanMessage)), None)
-        user_query = user_msg.content if user_msg else ""
+        user_query = extract_text_from_message(user_msg) if user_msg else ""
 
         # Contexto do Obsidian com Contextual Query Expansion (Sprint 23) e corte de score cossenoidal
         current_intent = state.get("current_intent") or "general"
@@ -764,7 +818,7 @@ class MaeveAgent:
         user_msg = next((m for m in reversed(final_messages) if isinstance(m, HumanMessage)), None)
         user_id = user_msg.additional_kwargs.get("user_id", "unknown") if user_msg else "unknown"
         chat_id = user_msg.additional_kwargs.get("chat_id", "unknown") if user_msg else "unknown"
-        last_query = user_msg.content if user_msg else ""
+        last_query = extract_text_from_message(user_msg) if user_msg else ""
 
         # 4. RAG Sob Demanda (padrão Antigravity MCP: sem auto-RAG cego contaminando mensagens)
         # Se MAEVE_AUTO_RAG=true for ativado explicitamente, mantém busca automática legada.
@@ -866,7 +920,7 @@ class MaeveAgent:
         prompt_messages = [system_message] + history
 
         try:
-            response = await llm.ainvoke(prompt_messages)
+            response = await llm.ainvoke(prompt_messages, config={"tags": ["maeve_response_llm"]})
             return {"messages": [response]}
         except Exception as e:
             err_msg = str(e)
@@ -879,7 +933,7 @@ class MaeveAgent:
                     if hasattr(base_model, "model_copy"):
                         retry_base = base_model.model_copy(update={"reasoning_effort": "none"})
                         retry_llm = retry_base.bind_tools(active_tools) if active_tools else retry_base
-                        return {"messages": [await retry_llm.ainvoke(prompt_messages)]}
+                        return {"messages": [await retry_llm.ainvoke(prompt_messages, config={"tags": ["maeve_response_llm"]})]}
                 except Exception as retry_err:
                     logger.warning("Falha na recuperação de reasoning_effort: %s", retry_err)
 
@@ -890,14 +944,14 @@ class MaeveAgent:
                     if hasattr(base_model, "model_copy"):
                         retry_base = base_model.model_copy(update={"temperature": None})
                         retry_llm = retry_base.bind_tools(active_tools) if active_tools else retry_base
-                        return {"messages": [await retry_llm.ainvoke(prompt_messages)]}
+                        return {"messages": [await retry_llm.ainvoke(prompt_messages, config={"tags": ["maeve_response_llm"]})]}
                 except Exception as retry_err:
                     logger.warning("Falha na recuperação de temperature: %s", retry_err)
 
             if "400" in err_msg:
                 last_human = next((m for m in reversed(history) if isinstance(m, HumanMessage)), None)
                 fallback_history = [last_human] if last_human else []
-                return {"messages": [await base_model.ainvoke([system_message] + fallback_history)]}
+                return {"messages": [await base_model.ainvoke([system_message] + fallback_history, config={"tags": ["maeve_response_llm"]})]}
             raise e
 
     async def run_stream(self, user_input: Any, thread_id: str = "default-thread", session_context: Optional[str] = None):

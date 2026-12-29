@@ -29,3 +29,15 @@ class DesktopDomainService:
     def control_media(self, action: str) -> Dict[str, Any]:
         """Controla reprodução de mídia."""
         return self.gateway.control_media(action)
+
+    async def launch_app_async(self, app_name: str) -> Dict[str, Any]:
+        """Inicia aplicativo no desktop (local ou via DesktopBridge remoto)."""
+        return await self.gateway.launch_app_async(app_name)
+
+    async def open_url_async(self, url: str) -> Dict[str, Any]:
+        """Abre URL no navegador (local ou via DesktopBridge remoto)."""
+        return await self.gateway.open_url_async(url)
+
+    async def control_media_async(self, action: str) -> Dict[str, Any]:
+        """Controla reprodução de mídia (local ou via DesktopBridge remoto)."""
+        return await self.gateway.control_media_async(action)

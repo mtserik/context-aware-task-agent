@@ -220,3 +220,5 @@ __marimo__/
 obsidian_vault/
 db/
 .maeve_cli_history
+desktop/.venv*/
+desktop/models/
