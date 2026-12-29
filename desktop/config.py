@@ -33,7 +33,7 @@ class DesktopConfig:
     )
     stt_model: str = "large-v3-turbo"
     stt_language: str = "pt"
-    wakeword_model: str = "hey_jarvis"
+    wakeword_model: str = "maeve"
     wakeword_threshold: float = 0.55
     hands_free_mode: bool = False
     input_device: int | None = None
@@ -72,7 +72,7 @@ class DesktopConfig:
             ).strip(),
             stt_model=os.getenv("MAEVE_STT_MODEL", "large-v3-turbo").strip(),
             stt_language=os.getenv("MAEVE_STT_LANGUAGE", "pt").strip(),
-            wakeword_model=os.getenv("MAEVE_WAKEWORD_MODEL", "hey_jarvis").strip(),
+            wakeword_model=os.getenv("MAEVE_WAKEWORD_MODEL", "maeve").strip(),
             wakeword_threshold=float(os.getenv("MAEVE_WAKEWORD_THRESHOLD", "0.55")),
             hands_free_mode=os.getenv("MAEVE_HANDS_FREE", "false").strip().lower() == "true",
             input_device=input_dev,

@@ -222,3 +222,4 @@ db/
 .maeve_cli_history
 desktop/.venv*/
 desktop/models/
+desktop/*.log*

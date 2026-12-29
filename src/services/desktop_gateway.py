@@ -7,15 +7,118 @@ Permite que a Maeve execute ações locais no computador de desenvolvimento:
 - Controle de mídia multimídia (Play/Pause, Próxima, Anterior, Volume)
 """
 import os
+import re
+import shlex
 import sys
 import ctypes
 import logging
 import shutil
 import webbrowser
 import subprocess
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 
 logger = logging.getLogger("DesktopGateway")
+
+# Flag do Windows para executar processos sem abrir janela de console
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+# Comandos estritamente somente-leitura permitidos no terminal oculto
+ALLOWED_READONLY_COMMANDS = {
+    "get-process",
+    "tasklist",
+    "get-service",
+    "get-date",
+    "get-timezone",
+    "get-childitem",
+    "dir",
+    "ls",
+    "get-item",
+    "test-path",
+    "get-content",
+    "type",
+    "get-psdrive",
+    "get-volume",
+    "get-nettcpconnection",
+    "netstat",
+    "ipconfig",
+    "resolve-dnsname",
+    "test-netconnection",
+    "ping",
+    "hostname",
+    "whoami",
+    "systeminfo",
+    "nvidia-smi",
+    "where",
+    "where.exe",
+}
+
+ALLOWED_READONLY_GIT_SUBCOMMANDS = {
+    "status",
+    "log",
+    "branch",
+    "diff",
+    "rev-parse",
+    "remote",
+    "show",
+}
+
+_FORBIDDEN_SHELL_META_RE = re.compile(r"[;&|><`\r\n]|\$\(")
+_FORBIDDEN_WRITE_TOKENS_RE = re.compile(
+    r"\b("
+    r"remove-item|set-item|set-content|add-content|out-file|new-item|stop-process|start-process|"
+    r"restart-computer|stop-computer|clear-content|move-item|copy-item|rename-item|"
+    r"invoke-expression|iex|invoke-webrequest|iwr|irm|curl|wget|del|erase|rm|rmdir|rd|"
+    r"kill|taskkill|shutdown|reg|netsh|schtasks|diskpart|format|icacls|takeown|-enc|-encodedcommand"
+    r")\b",
+    re.IGNORECASE,
+)
+_FORBIDDEN_SENSITIVE_PATHS_RE = re.compile(
+    r"(\.env\b|id_rsa|id_ed25519|\\\.ssh\\|/\.ssh/|\\\.aws\\|credentials|login\s+data|local\s+state)",
+    re.IGNORECASE,
+)
+
+
+def validate_readonly_command(command: str) -> Tuple[bool, str]:
+    """
+    Valida estritamente se um comando é somente-leitura e seguro para rodar no terminal oculto.
+    Bloqueia encadeamento, redirecionamento, comandos de escrita/destrutivos e arquivos sensíveis.
+    """
+    raw = str(command or "").strip()
+    if not raw:
+        return False, "Comando vazio."
+    if len(raw) > 300:
+        return False, "Comando excede o limite de 300 caracteres."
+    if _FORBIDDEN_SHELL_META_RE.search(raw):
+        return False, "Operadores de encadeamento/redirecionamento (;, |, &, >, <, ` ou $()) não são permitidos."
+    if _FORBIDDEN_WRITE_TOKENS_RE.search(raw):
+        return False, "Comando bloqueado: apenas operações estritamente de leitura são permitidas."
+    if _FORBIDDEN_SENSITIVE_PATHS_RE.search(raw):
+        return False, "Acesso a arquivos sensíveis (.env, chaves SSH, credenciais) é bloqueado."
+
+    try:
+        tokens = shlex.split(raw, posix=False)
+    except ValueError:
+        tokens = raw.split()
+    if not tokens:
+        return False, "Comando vazio."
+
+    head = tokens[0].strip("\"'").lower()
+
+    if head == "git":
+        sub = tokens[1].strip("\"'").lower() if len(tokens) > 1 else ""
+        if sub not in ALLOWED_READONLY_GIT_SUBCOMMANDS:
+            return False, f"Subcomando git '{sub}' não permitido (apenas leitura: {', '.join(sorted(ALLOWED_READONLY_GIT_SUBCOMMANDS))})."
+        return True, "OK"
+
+    if head in ("python", "python.exe", "py", "node", "node.exe"):
+        if len(tokens) == 2 and tokens[1].strip("\"'") in ("--version", "-V", "-v"):
+            return True, "OK"
+        return False, f"Para '{head}', apenas verificação de versão (--version) é permitida no modo somente-leitura."
+
+    if head not in ALLOWED_READONLY_COMMANDS:
+        return False, f"Comando '{head}' não está na lista branca de leitura segura."
+
+    return True, "OK"
 
 # Lista branca de executáveis e aliases permitidos para segurança operacional
 ALLOWED_APPS: Dict[str, List[str]] = {
@@ -198,6 +301,119 @@ class DesktopGatewayService:
             logger.error("Erro ao enviar comando de mídia %s: %s", action_clean, e)
             return {"success": False, "message": f"Erro ao controlar mídia: {str(e)}"}
 
+    def inspect_processes(self, filter_name: str = "") -> Dict[str, Any]:
+        """
+        Inspeciona processos e janelas reais em execução no Windows em terminal 100% oculto.
+        Permite validar se um app (ex.: Spotify, Obsidian, Chrome) está realmente aberto.
+        """
+        if not self.is_windows:
+            return {
+                "success": False,
+                "message": "Inspeção de processos disponível apenas no cliente Windows conectado.",
+            }
+
+        clean_filter = re.sub(r"[^a-zA-Z0-9._\-\s]", "", str(filter_name or "")).strip()
+        if clean_filter:
+            ps_cmd = (
+                f"$q = '{clean_filter}'.ToLower(); "
+                "$procs = Get-Process -ErrorAction SilentlyContinue | Where-Object { "
+                "$_.ProcessName.ToLower().Contains($q) -or ($_.MainWindowTitle -and $_.MainWindowTitle.ToLower().Contains($q)) "
+                "}; "
+                "if (-not $procs) { Write-Output 'NOT_RUNNING' } else { "
+                "$procs | Select-Object -First 15 ProcessName, Id, @{N='MemMB';E={[math]::Round($_.WorkingSet64/1MB,1)}}, MainWindowTitle | "
+                "Format-Table -AutoSize | Out-String -Width 180 }"
+            )
+        else:
+            ps_cmd = (
+                "$wins = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.Trim() -ne '' } | "
+                "Sort-Object WorkingSet64 -Descending | Select-Object -First 25 ProcessName, Id, "
+                "@{N='MemMB';E={[math]::Round($_.WorkingSet64/1MB,1)}}, MainWindowTitle; "
+                "$wins | Format-Table -AutoSize | Out-String -Width 180"
+            )
+
+        try:
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                timeout=6,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+            out = (proc.stdout or "").strip()
+            if clean_filter and (out == "NOT_RUNNING" or not out):
+                return {
+                    "success": True,
+                    "running": False,
+                    "filter": clean_filter,
+                    "message": f"Processo '{clean_filter}' NÃO está em execução no Windows agora.",
+                }
+            header = (
+                f"Processos encontrados para '{clean_filter}':\n"
+                if clean_filter
+                else "Aplicativos com janelas abertas no Windows agora:\n"
+            )
+            return {
+                "success": True,
+                "running": True,
+                "filter": clean_filter,
+                "message": f"{header}{out[:2800]}",
+            }
+        except subprocess.TimeoutExpired:
+            return {"success": False, "message": "Tempo esgotado ao inspecionar processos no Windows."}
+        except Exception as e:
+            logger.error("Erro ao inspecionar processos: %s", e)
+            return {"success": False, "message": f"Erro ao inspecionar processos: {str(e)}"}
+
+    def run_readonly_command(self, command: str, cwd: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Executa um comando estritamente somente-leitura em terminal PowerShell oculto
+        (CREATE_NO_WINDOW), validado pela whitelist de segurança.
+        """
+        ok, reason = validate_readonly_command(command)
+        if not ok:
+            return {"success": False, "blocked": True, "message": f"Comando recusado: {reason}"}
+
+        if not self.is_windows:
+            return {
+                "success": False,
+                "message": "Execução de comando somente-leitura disponível apenas no cliente Windows conectado.",
+            }
+
+        work_dir = None
+        if cwd and str(cwd).strip():
+            cand = str(cwd).strip()
+            if os.path.isdir(cand):
+                work_dir = cand
+            else:
+                return {"success": False, "message": f"Diretório inválido: '{cand}'."}
+
+        try:
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command.strip()],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                cwd=work_dir,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+            stdout = (proc.stdout or "").strip()
+            stderr = (proc.stderr or "").strip()
+            combined = stdout if stdout else stderr
+            if not combined:
+                combined = "(sem saída)"
+            if len(combined) > 3000:
+                combined = combined[:3000] + "\n...[saída truncada]"
+            return {
+                "success": proc.returncode == 0,
+                "returncode": proc.returncode,
+                "message": combined,
+            }
+        except subprocess.TimeoutExpired:
+            return {"success": False, "message": "Comando somente-leitura excedeu o timeout de 8s."}
+        except Exception as e:
+            logger.error("Erro ao executar comando somente-leitura '%s': %s", command, e)
+            return {"success": False, "message": f"Erro na execução: {str(e)}"}
+
     # --- Variantes Assíncronas (despacham via DesktopBridge quando o cliente Windows está conectado) ---
 
     async def launch_app_async(self, app_name: str) -> Dict[str, Any]:
@@ -277,6 +493,54 @@ class DesktopGatewayService:
 
         if self.is_windows:
             return self.control_media(action_clean)
+
+        return {
+            "success": False,
+            "message": "Cliente Maeve Desktop (Windows) não está conectado no momento.",
+        }
+
+    async def inspect_processes_async(self, filter_name: str = "") -> Dict[str, Any]:
+        """Inspeciona processos/janelas abertas no Windows conectado (via DesktopBridge ou local)."""
+        from src.services.registry import get_desktop_bridge
+
+        bridge = get_desktop_bridge()
+        if bridge.is_connected:
+            return await bridge.send_command(
+                "inspect_processes",
+                {"filter_name": str(filter_name or "").strip()},
+                risk_tier="safe",
+            )
+
+        if self.is_windows:
+            return self.inspect_processes(filter_name)
+
+        return {
+            "success": False,
+            "message": "Cliente Maeve Desktop (Windows) não está conectado no momento.",
+        }
+
+    async def run_readonly_command_async(
+        self,
+        command: str,
+        cwd: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Valida whitelist de leitura e despacha comando para terminal oculto no Windows conectado."""
+        ok, reason = validate_readonly_command(command)
+        if not ok:
+            return {"success": False, "blocked": True, "message": f"Comando recusado: {reason}"}
+
+        from src.services.registry import get_desktop_bridge
+
+        bridge = get_desktop_bridge()
+        if bridge.is_connected:
+            return await bridge.send_command(
+                "run_readonly_command",
+                {"command": command.strip(), "cwd": cwd or ""},
+                risk_tier="safe",
+            )
+
+        if self.is_windows:
+            return self.run_readonly_command(command, cwd=cwd)
 
         return {
             "success": False,

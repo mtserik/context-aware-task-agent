@@ -301,7 +301,7 @@ class ReactiveOrbWindow:
         self._hands_free_var.set(enabled)
         self._show_card(
             "Hands-Free VAD ativo" if enabled else "Hands-Free desativado",
-            "Fale naturalmente sem precisar apertar nada." if enabled else "Use 'Hey Jarvis', clique no Orbe ou Ctrl+Shift+M.",
+            "Fale naturalmente sem precisar chamar 'Maeve'." if enabled else "Diga 'Maeve', clique no Orbe ou use Ctrl+Shift+M.",
             auto_hide_ms=3000,
         )
 
@@ -481,7 +481,8 @@ class ReactiveOrbWindow:
                 elif not self._current_text and not self._active_confirm_id:
                     self._hide_card()
             else:
-                self._show_card(ev.subtitle, self._current_text if self._state == OrbState.SPEAKING else "")
+                keep_text = self._current_text if self._state in (OrbState.SPEAKING, OrbState.LISTENING) else ""
+                self._show_card(ev.subtitle, keep_text)
         elif ev.clear_thumbnail:
             self.card_thumb.pack_forget()
 

@@ -80,3 +80,37 @@ def register_desktop_tools(mcp: FastMCP) -> None:
             volume_percent=volume_percent,
         )
         return res.get("message", str(res))
+
+    @mcp.tool(
+        name="inspect_desktop_processes",
+        description=(
+            "Inspeciona em tempo real quais aplicativos e processos estão realmente abertos no Windows "
+            "(em terminal oculto). Passe `filter_name` (ex: 'spotify', 'chrome', 'obsidian', 'code') para "
+            "validar se um app específico está rodando, ou deixe vazio para listar todas as janelas abertas. "
+            "Use sempre que precisar confirmar o estado real do PC em vez de assumir pelo histórico."
+        ),
+    )
+    async def inspect_desktop_processes(
+        filter_name: Annotated[str, "Filtro opcional de processo/janela (ex: 'spotify', 'obsidian') ou vazio para todas as janelas"] = "",
+    ) -> str:
+        """Lista janelas/processos reais em execução no Windows."""
+        res = await _desktop_service.inspect_processes_async(filter_name=filter_name)
+        return res.get("message", str(res))
+
+    @mcp.tool(
+        name="run_desktop_readonly_command",
+        description=(
+            "Executa um comando estritamente somente-leitura em um terminal PowerShell oculto no Windows "
+            "(sem abrir janela). Permitidos: Get-Process, tasklist, Get-Service, Get-ChildItem/dir/ls, "
+            "Get-Content/type, Test-Path, Get-PSDrive, Get-Volume, Get-NetTCPConnection/netstat, ipconfig, "
+            "ping, hostname, whoami, systeminfo, nvidia-smi, git status/log/branch/diff, python/node --version. "
+            "Bloqueia qualquer escrita, encadeamento (;, |, &&, >) ou leitura de arquivos sensíveis (.env, chaves)."
+        ),
+    )
+    async def run_desktop_readonly_command(
+        command: Annotated[str, "Comando somente-leitura simples (sem pipes ou redirecionamento, ex: 'nvidia-smi' ou 'Get-Process spotify')"],
+        cwd: Annotated[Optional[str], "Diretório de trabalho opcional no Windows"] = None,
+    ) -> str:
+        """Executa diagnóstico somente-leitura em terminal oculto no Windows."""
+        res = await _desktop_service.run_readonly_command_async(command=command, cwd=cwd)
+        return res.get("message", str(res))

@@ -32,13 +32,13 @@ class SileroVADConfig:
     sample_rate: int = 16000
     window_size_samples: int = 512  # 32ms @ 16kHz
     context_size_samples: int = 64
-    prob_threshold: float = 0.42
-    db_threshold: float = 38.0
-    required_hits: int = 3  # ~96ms para iniciar fala
-    required_misses: int = 12  # ~384ms por estágio (~768ms total ACTIVE->INACTIVE->IDLE)
-    smoothing_window: int = 5
+    prob_threshold: float = 0.36
+    db_threshold: float = 30.0
+    required_hits: int = 2  # ~64ms para iniciar fala (captura wake word curta 'Maeve')
+    required_misses: int = 9  # ~288ms por estágio (~576ms total ACTIVE->INACTIVE->IDLE)
+    smoothing_window: int = 3
     pre_buffer_frames: int = 20  # 640ms de pré-áudio
-    min_speech_frames: int = 10  # ~320ms mínimos de voz real
+    min_speech_frames: int = 4  # ~128ms após ataque (~250ms totais — não descarta 'Maeve' / 'Sim')
     max_speech_frames: int = 560  # ~18s teto de segurança
 
 

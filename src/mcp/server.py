@@ -93,9 +93,10 @@ def create_mcp_server() -> FastMCP:
     # Registra Prompts de persona (Sprint 14, já inclusos para completude)
     register_prompts(mcp)
 
+    tool_count = len(getattr(mcp._tool_manager, "_tools", {}))
     logger.info(
         "Maeve FastMCP Server inicializado com %d tools, resources e prompts.",
-        28,
+        tool_count,
     )
     return mcp
 

@@ -4,7 +4,11 @@ from enum import Enum
 import re
 from typing import Any, Awaitable, Callable, Dict, Optional
 
-from src.services.desktop_gateway import ALLOWED_APPS, DesktopGatewayService
+from src.services.desktop_gateway import (
+    ALLOWED_APPS,
+    DesktopGatewayService,
+    validate_readonly_command,
+)
 
 
 class RiskLevel(str, Enum):
@@ -78,6 +82,14 @@ class RiskTierGate:
             app_name = str(payload.get("app_name") or "").strip().lower()
             return RiskLevel.SAFE if self._is_allowed_app(app_name) else RiskLevel.CONFIRM
 
+        if cmd == "inspect_processes":
+            return RiskLevel.SAFE
+
+        if cmd == "run_readonly_command":
+            raw_cmd = str(payload.get("command") or "")
+            ok, _reason = validate_readonly_command(raw_cmd)
+            return RiskLevel.SAFE if ok else RiskLevel.BLOCKED
+
         return RiskLevel.CONFIRM
 
     def _execute_local(self, command: str, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -90,6 +102,13 @@ class RiskTierGate:
             return self._gateway.open_url(str(payload.get("url") or ""))
         if cmd == "control_media":
             return self._gateway.control_media(str(payload.get("action") or ""))
+        if cmd == "inspect_processes":
+            return self._gateway.inspect_processes(str(payload.get("filter_name") or ""))
+        if cmd == "run_readonly_command":
+            return self._gateway.run_readonly_command(
+                str(payload.get("command") or ""),
+                cwd=str(payload.get("cwd") or "") or None,
+            )
 
         return {
             "success": False,

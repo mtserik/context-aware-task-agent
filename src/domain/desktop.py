@@ -41,3 +41,11 @@ class DesktopDomainService:
     async def control_media_async(self, action: str) -> Dict[str, Any]:
         """Controla reprodução de mídia (local ou via DesktopBridge remoto)."""
         return await self.gateway.control_media_async(action)
+
+    async def inspect_processes_async(self, filter_name: str = "") -> Dict[str, Any]:
+        """Inspeciona processos e janelas abertas no Windows conectado."""
+        return await self.gateway.inspect_processes_async(filter_name)
+
+    async def run_readonly_command_async(self, command: str, cwd: Optional[str] = None) -> Dict[str, Any]:
+        """Executa comando estritamente somente-leitura em terminal oculto no Windows conectado."""
+        return await self.gateway.run_readonly_command_async(command, cwd=cwd)

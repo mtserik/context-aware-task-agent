@@ -181,6 +181,30 @@ class TestMVPDesktopPresence(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(detect_vision_intent("Que horas são agora?"))
         self.assertIsNone(detect_vision_intent("Toca 50 Cent no Spotify"))
 
+    def test_maeve_wake_word_parser(self):
+        from desktop.wakeword import parse_maeve_wake_phrase
+
+        # One-shot com e sem saudação + variantes fonéticas PT-BR
+        self.assertEqual(parse_maeve_wake_phrase("Maeve, abre o Spotify"), (True, "abre o Spotify"))
+        self.assertEqual(parse_maeve_wake_phrase("Fala, Meive! Olha minha tela"), (True, "Olha minha tela"))
+        self.assertEqual(parse_maeve_wake_phrase("Oi Mayve, toca Linkin Park"), (True, "toca Linkin Park"))
+        # Two-shot (somente invocação)
+        self.assertEqual(parse_maeve_wake_phrase("Maeve."), (True, ""))
+        self.assertEqual(parse_maeve_wake_phrase("Oi, Maeve!"), (True, ""))
+        # Falsos positivos devem ser ignorados
+        self.assertEqual(parse_maeve_wake_phrase("Estou configurando a Maeve no meu PC"), (False, ""))
+        self.assertEqual(parse_maeve_wake_phrase("Bora fechar aquele PR hoje"), (False, ""))
+
+    def test_response_expects_followup_detection(self):
+        from desktop.wakeword import response_expects_followup
+
+        self.assertTrue(response_expects_followup("Spotify aberto! Quer que eu coloque alguma faixa específica?"))
+        self.assertTrue(response_expects_followup("Qual playlist você quer ouvir agora? 🎵"))
+        self.assertTrue(response_expects_followup("Posso criar essa tarefa no TickTick?"))
+        self.assertFalse(response_expects_followup("Pronto, coloquei In Da Club do 50 Cent pra tocar!"))
+        self.assertFalse(response_expects_followup("Qualquer coisa é só chamar."))
+        self.assertFalse(response_expects_followup("Aqui está o código:\n```python\nprint('?')\n```"))
+
     def test_webcam_always_releases_on_error(self):
         fake_cap = MagicMock()
         fake_cap.isOpened.return_value = True
@@ -247,6 +271,28 @@ class TestMVPDesktopPresence(unittest.IsolatedAsyncioTestCase):
             confirm_callback=AsyncMock(return_value=True),
         )
         self.assertTrue(res_ok["success"])
+
+        # INSPECT_PROCESSES & READONLY COMMAND (SAFE vs BLOCKED)
+        mock_gw.inspect_processes.return_value = {"success": True, "running": False, "message": "Spotify NÃO está rodando."}
+        mock_gw.run_readonly_command.return_value = {"success": True, "message": "Python 3.11.9"}
+        self.assertEqual(gate.classify("inspect_processes", {"filter_name": "spotify"}), RiskLevel.SAFE)
+        self.assertEqual(gate.classify("run_readonly_command", {"command": "nvidia-smi"}), RiskLevel.SAFE)
+        self.assertEqual(gate.classify("run_readonly_command", {"command": "git status"}), RiskLevel.SAFE)
+        self.assertEqual(gate.classify("run_readonly_command", {"command": "python --version"}), RiskLevel.SAFE)
+        # Bloqueios de segurança obrigatórios
+        self.assertEqual(gate.classify("run_readonly_command", {"command": "Get-Process; Remove-Item x"}), RiskLevel.BLOCKED)
+        self.assertEqual(gate.classify("run_readonly_command", {"command": "Get-Content .env"}), RiskLevel.BLOCKED)
+        self.assertEqual(gate.classify("run_readonly_command", {"command": "python -c 'import os'"}), RiskLevel.BLOCKED)
+        self.assertEqual(gate.classify("run_readonly_command", {"command": "git push origin main"}), RiskLevel.BLOCKED)
+        self.assertEqual(gate.classify("run_readonly_command", {"command": "Stop-Process -Name spotify"}), RiskLevel.BLOCKED)
+
+        res_proc = await gate.execute_with_policy("inspect_processes", {"filter_name": "spotify"})
+        self.assertTrue(res_proc["success"])
+        res_ro = await gate.execute_with_policy("run_readonly_command", {"command": "python --version"})
+        self.assertTrue(res_ro["success"])
+        res_bad = await gate.execute_with_policy("run_readonly_command", {"command": "Get-Content .env"})
+        self.assertFalse(res_bad["success"])
+        self.assertEqual(res_bad["risk_level"], "blocked")
 
 
 class _FakeResp:

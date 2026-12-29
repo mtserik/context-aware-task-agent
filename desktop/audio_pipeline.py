@@ -55,7 +55,7 @@ class FullDuplexAudioPipeline:
         event_bus: StageEventBus,
         is_speaking_fn: Callable[[], bool],
         is_busy_fn: Callable[[], bool],
-        on_utterance: Callable[[np.ndarray], Awaitable[None]],
+        on_utterance: Callable[..., Awaitable[None]],
         on_interrupt: Callable[[], None],
         enable_wakeword: bool = True,
     ):
@@ -74,9 +74,14 @@ class FullDuplexAudioPipeline:
         self._input_device: Optional[int] = config.input_device
         self._reopen_stream = threading.Event()
         self._manual_listen = threading.Event()
+        self._armed_subtitle = "🎤 Ouvindo... pode falar"
+        self._armed_timeout_sec = 7.0
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stream_thread: Optional[threading.Thread] = None
 
+        self._use_maeve_whisper_wake = (
+            enable_wakeword and (config.wakeword_model or "maeve").strip().lower() == "maeve"
+        )
         self._oww_model = None
         self._vad: Optional[SileroVADEngine] = None
         self._last_speaking_end_ts = 0.0
@@ -125,6 +130,8 @@ class FullDuplexAudioPipeline:
         """
         if self.is_busy_fn() or self.is_speaking_fn():
             self.on_interrupt()
+            self._armed_subtitle = "🎤 Ouvindo... pode falar"
+            self._armed_timeout_sec = 7.0
             self._manual_listen.set()
             return
 
@@ -136,21 +143,60 @@ class FullDuplexAudioPipeline:
             self.event_bus.emit_state(OrbState.IDLE, subtitle="Pronta")
             return
 
+        self._armed_subtitle = "🎤 Ouvindo... pode falar"
+        self._armed_timeout_sec = 7.0
         self._manual_listen.set()
 
-    def _play_listen_beep(self) -> None:
-        """Emite um bip suave de 60ms (520Hz -> 760Hz) ao abrir o microfone."""
+    def arm_followup_listen(
+        self,
+        subtitle: str = "🎤 Pode responder...",
+        timeout_sec: float = 8.5,
+    ) -> None:
+        """Abre escuta com bip após two-shot ('Oi, Maeve') ou pergunta direta da Maeve."""
+        self._armed_subtitle = subtitle
+        self._armed_timeout_sec = max(3.0, float(timeout_sec))
+        self._manual_listen.set()
+
+    def _play_tone_sequence(self, notes: List[Tuple[float, float, float]]) -> None:
+        """
+        Sintetiza um chime suave em memória (tom fundamental + harmônico leve, sem clicks).
+        `notes`: lista de `(freq_hz, duration_s, gain)`.
+        """
         try:
             import sounddevice as sd
 
             sr = 24000
-            n = int(sr * 0.06)
-            freqs = np.linspace(520.0, 760.0, n)
-            phase = 2.0 * np.pi * np.cumsum(freqs) / sr
-            tone = (0.07 * np.hanning(n) * np.sin(phase)).astype(np.float32)
-            sd.play(tone, samplerate=sr, blocking=False)
+            parts = []
+            for freq, dur, gain in notes:
+                n = max(1, int(sr * dur))
+                t = np.linspace(0.0, dur, n, endpoint=False)
+                # Envelope ataque rápido (10ms) + decaimento exponencial suave
+                attack_n = min(n // 3, int(sr * 0.010))
+                env = np.exp(-t * (4.5 / max(dur, 0.04)))
+                if attack_n > 0:
+                    env[:attack_n] *= np.linspace(0.0, 1.0, attack_n)
+                wave = (
+                    0.82 * np.sin(2.0 * np.pi * freq * t)
+                    + 0.18 * np.sin(2.0 * np.pi * (freq * 2.0) * t)
+                )
+                parts.append((gain * env * wave).astype(np.float32))
+            if parts:
+                audio = np.concatenate(parts)
+                sd.play(audio, samplerate=sr, blocking=False)
         except Exception:
             pass
+
+    def _play_listen_beep(self) -> None:
+        """Chime ascendente claro (D5 -> A5, ~180ms) indicando que o microfone abriu."""
+        self._play_tone_sequence([(587.33, 0.08, 0.24), (880.0, 0.11, 0.24)])
+
+    def play_ack_chime(self) -> None:
+        """Chime curto e discreto confirmando que o comando direto ('Maeve, ...') foi ouvido."""
+        self._play_tone_sequence([(740.0, 0.06, 0.17), (987.77, 0.08, 0.17)])
+
+    def _play_close_chime(self) -> None:
+        """Chime descendente suave indicando que a janela de escuta fechou por timeout."""
+        self._play_tone_sequence([(659.25, 0.065, 0.14), (440.0, 0.085, 0.14)])
 
     def _init_models(self) -> None:
         try:
@@ -160,6 +206,9 @@ class FullDuplexAudioPipeline:
             self._vad = None
 
         if not self.enable_wakeword:
+            return
+        if self._use_maeve_whisper_wake:
+            logger.info("👂 Wake word nativo ativo: 'Maeve' (Silero VAD + Faster-Whisper GPU — one-shot & two-shot).")
             return
         try:
             from openwakeword.model import Model
@@ -191,9 +240,12 @@ class FullDuplexAudioPipeline:
         self._running = False
         self._reopen_stream.set()
 
-    def _dispatch_utterance(self, audio_pcm: np.ndarray) -> None:
+    def _dispatch_utterance(self, audio_pcm: np.ndarray, require_wakeword: bool = False) -> None:
         if self._loop and not self._loop.is_closed():
-            asyncio.run_coroutine_threadsafe(self.on_utterance(audio_pcm), self._loop)
+            asyncio.run_coroutine_threadsafe(
+                self.on_utterance(audio_pcm, require_wakeword),
+                self._loop,
+            )
 
     def _run_capture_loop(self) -> None:
         try:
@@ -264,7 +316,7 @@ class FullDuplexAudioPipeline:
                             if not self._manual_listen.is_set():
                                 continue
 
-                        # 2. Disparo manual (clique no Orbe / Ctrl+Shift+M)
+                        # 2. Disparo manual (clique no Orbe / Ctrl+Shift+M) ou follow-up automático
                         if self._manual_listen.is_set() and not armed:
                             self._manual_listen.clear()
                             armed = True
@@ -274,7 +326,7 @@ class FullDuplexAudioPipeline:
                             if self._vad is not None:
                                 self._vad.reset()
                             self._play_listen_beep()
-                            self.event_bus.emit_state(OrbState.LISTENING, subtitle="🎤 Ouvindo... pode falar")
+                            self.event_bus.emit_state(OrbState.LISTENING, subtitle=self._armed_subtitle)
 
                         # 3. Modo Conversa Contínua (Hands-Free): Silero VAD sempre ativo
                         if self._hands_free and not armed and not self.is_busy_fn() and self._vad is not None:
@@ -291,8 +343,19 @@ class FullDuplexAudioPipeline:
                                     self._dispatch_utterance(audio_pcm)
                             continue
 
-                        # 4. Modo Wake Word (standby aguardando 'hey_jarvis' em blocos de 1280)
+                        # 4. Modo Wake Word (standby aguardando 'Maeve' via VAD+Whisper ou openWakeWord)
                         if not armed:
+                            if not self._muted and self._use_maeve_whisper_wake and not self.is_busy_fn() and self._vad is not None:
+                                _prob, events = self._vad.process_frame(chunk)
+                                for ev in events:
+                                    if isinstance(ev, tuple) and ev[0] == "speech_end":
+                                        audio_pcm = ev[1]
+                                        # Ignora cliques curtíssimos (<300ms) ou ruído longo demais (>15s)
+                                        dur_s = len(audio_pcm) / float(SAMPLE_RATE)
+                                        if 0.30 <= dur_s <= 15.0:
+                                            self._dispatch_utterance(audio_pcm, require_wakeword=True)
+                                continue
+
                             if not self._muted and self._oww_model is not None:
                                 oww_buf = np.concatenate([oww_buf, chunk]) if oww_buf.size else chunk
                                 while oww_buf.size >= OWW_FRAME_SAMPLES:
@@ -341,11 +404,12 @@ class FullDuplexAudioPipeline:
                         if flushed:
                             continue
 
-                        # Timeout caso ninguém fale em 7s após clicar no Orbe / acordar por wake word
-                        if not speech_detected and (now - armed_ts) >= 7.0:
+                        # Timeout caso ninguém fale após clicar no Orbe / wake word / pergunta de follow-up
+                        if not speech_detected and (now - armed_ts) >= self._armed_timeout_sec:
                             armed = False
                             self._vad.reset()
                             self.event_bus.emit_rms(0.0)
+                            self._play_close_chime()
                             self.event_bus.emit_state(OrbState.IDLE, subtitle="Pronta")
             except Exception as e:
                 logger.error("Erro no loop de áudio: %s", e)

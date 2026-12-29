@@ -263,6 +263,7 @@ async def _handle_voice_turn(
         channel_prompt = (
             f"{user_prompt}\n\n"
             f"[Contexto de canal: interação por voz no Maeve Desktop (Windows conectado). {vision_note}"
+            "REGRA DE ESTADO REAL: NUNCA presuma pelo histórico que um app ainda está aberto — sempre execute `launch_desktop_app` ao pedido de abrir, ou valide processos reais com `inspect_desktop_processes` e diagnósticos somente-leitura via `run_desktop_readonly_command` (terminal oculto). "
             "Para abrir apps (spotify, obsidian, vscode, chrome, edge, calculator, notepad, terminal, explorer) use `launch_desktop_app`; "
             "para tocar música/artista/álbum/playlist/curtidas ou ver música atual no Spotify use `play_spotify`; "
             "para sites use `open_browser_url`; para pausar/pular/volume use `control_media_player`. "

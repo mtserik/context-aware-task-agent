@@ -21,8 +21,9 @@ logger = logging.getLogger("DesktopSTT")
 _DLL_DIR_HANDLES: List[object] = []
 
 DEFAULT_INITIAL_PROMPT = (
-    "Comandos para a assistente Maeve no Windows: Maeve, abre o Spotify, abre o Obsidian, "
-    "abre o VS Code, abre o Chrome, calculadora, pausa a música, olha minha tela, "
+    "Maeve! Oi Maeve! Fala Maeve! Comandos para a assistente Maeve no Windows: "
+    "Maeve, abre o Spotify, toca música no Spotify, abre o Obsidian, abre o VS Code, "
+    "abre o Chrome, calculadora, pausa a música, olha minha tela, "
     "olha o que está aberto na minha tela, olha na câmera, TickTick, Databricks, PM001."
 )
 
@@ -133,8 +134,9 @@ class FasterWhisperSTT:
             initial_prompt=self.initial_prompt,
             vad_filter=True,
             vad_parameters={
-                "threshold": 0.40,
-                "min_silence_duration_ms": 400,
+                "threshold": 0.30,
+                "min_speech_duration_ms": 120,
+                "min_silence_duration_ms": 350,
                 "speech_pad_ms": 200,
             },
         )

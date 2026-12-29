@@ -10,6 +10,9 @@ Arquitetura de conversação espelhada no `Open-LLM-VTuber`:
 import argparse
 import asyncio
 import logging
+from logging.handlers import RotatingFileHandler
+import os
+from pathlib import Path
 import threading
 import time
 from typing import Dict, List, Optional
@@ -24,11 +27,17 @@ from desktop.stt import FasterWhisperSTT
 from desktop.tts import build_tts_provider
 from desktop.tts_manager import TTSTaskManager, split_sentences_for_tts
 from desktop.vision import capture_screen, capture_webcam, detect_vision_intent
+from desktop.wakeword import parse_maeve_wake_phrase, response_expects_followup
 from desktop.ws_client import MaeveDesktopWSClient
 
+_LOG_FILE = Path(__file__).resolve().parent / "maeve_desktop.log"
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
+    handlers=[
+        logging.StreamHandler(),
+        RotatingFileHandler(_LOG_FILE, maxBytes=2_000_000, backupCount=2, encoding="utf-8"),
+    ],
 )
 logger = logging.getLogger("MaeveDesktopApp")
 
@@ -259,6 +268,21 @@ class MaeveDesktopController:
                     tts_ttfa_ms,
                     total_to_voice_ms,
                 )
+
+                # Follow-up automático: se a Maeve terminou com uma pergunta, reabre o mic
+                # após o cooldown de eco (550ms) para o Erik responder sem chamar "Maeve" de novo.
+                if (
+                    not self.audio.hands_free_mode
+                    and not self.audio.wakeword_muted
+                    and response_expects_followup(display_text)
+                ):
+                    await asyncio.sleep(0.55)
+                    if turn_id == self._turn_id and not self.tts_manager.is_speaking:
+                        logger.info("💬 Pergunta detectada na resposta — reabrindo microfone para follow-up.")
+                        self.audio.arm_followup_listen(
+                            subtitle="🎤 Aguardando sua resposta...",
+                            timeout_sec=8.5,
+                        )
         except asyncio.CancelledError:
             if speech_session is not None:
                 speech_session.abort()
@@ -286,8 +310,46 @@ class MaeveDesktopController:
             self._run_turn(my_turn, text, force_vision=force_vision)
         )
 
-    async def schedule_audio_utterance(self, audio_pcm) -> None:
-        # Cancela imediatamente qualquer turno anterior antes de transcrever nova fala
+    async def schedule_audio_utterance(self, audio_pcm, require_wakeword: bool = False) -> None:
+        if require_wakeword:
+            # Escuta passiva em background: não interrompe turno ativo nem pisca a UI
+            if self.is_busy():
+                return
+            t_stt_start = time.perf_counter()
+            try:
+                transcript = await self.stt.transcribe(audio_pcm)
+            except Exception as e:
+                logger.debug("Aviso STT em modo wake word passivo: %s", e)
+                return
+            stt_ms = (time.perf_counter() - t_stt_start) * 1000.0
+            if not transcript:
+                return
+            matched, remainder = parse_maeve_wake_phrase(transcript)
+            if not matched:
+                logger.info("🔇 Ignorado (sem wake word 'Maeve'): %s", transcript)
+                return
+            if not remainder:
+                logger.info("👂 Wake word 'Maeve' detectado (two-shot, stt=%dms) — aguardando comando.", int(stt_ms))
+                self.audio.arm_followup_listen(subtitle="🎤 Sim? Pode falar...", timeout_sec=7.0)
+                return
+
+            logger.info("👂 Wake word 'Maeve' (one-shot, stt=%dms): %s", int(stt_ms), remainder)
+            self.audio.play_ack_chime()
+            self.tts_manager.clear()
+            self.ws_client.cancel_pending_turns()
+            if self._current_turn_task is not None and not self._current_turn_task.done():
+                self._current_turn_task.cancel()
+            self._turn_id += 1
+            my_turn = self._turn_id
+            self.event_bus.publish(
+                StageEvent(state=OrbState.THINKING, subtitle="Você disse:", text=remainder)
+            )
+            self._current_turn_task = asyncio.create_task(
+                self._run_turn(my_turn, remainder, stt_ms=stt_ms)
+            )
+            return
+
+        # Modo armado (clique no Orbe, Ctrl+Shift+M, two-shot ou Hands-Free)
         self.tts_manager.clear()
         self.ws_client.cancel_pending_turns()
         if self._current_turn_task is not None and not self._current_turn_task.done():
@@ -390,6 +452,21 @@ def main() -> None:
     if args.text:
         asyncio.run(_run_single_text(controller, args.text))
         return
+
+    # Evita abrir duas instâncias simultâneas do Orbe ao clicar no atalho do Windows
+    _singleton_handle = None
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            _singleton_handle = ctypes.windll.kernel32.CreateMutexW(
+                None, False, "Local\\MaeveDesktopClientSingleton"
+            )
+            if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
+                logger.info("ℹ️ Maeve Desktop já está em execução — encerrando instância duplicada.")
+                return
+        except Exception:
+            pass
 
     controller.start_background_loop(start_mic=True)
 
