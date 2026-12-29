@@ -217,6 +217,58 @@ class TestSprint23UnifiedBrainRAG(unittest.IsolatedAsyncioTestCase):
             mock_smart.ainvoke.assert_called_once()
             mock_fast.ainvoke.assert_not_called()
 
+    @patch("src.agent.engine.create_chat_model")
+    @patch("src.agent.engine.get_vector_db_service")
+    async def test_hybrid_2tier_fast_path_smarthome_and_desktop_skip_router_llm(self, mock_vdb, mock_create_model):
+        """
+        Valida o Roteamento Híbrido 2-Tier:
+        - Smart Home ('acende a luz do escritório') -> fast-path $0 (sem router LLM), domain='smarthome', brain='none'
+        - Desktop ('coloca música no spotify') -> fast-path $0 (sem router LLM), domain='desktop', brain='none'
+        - Imagem anexada -> escala para 'sonnet'
+        - Particionamento de tools: smarthome (4 tools) e desktop (6 tools), sem Tool Bloat de 45+ tools
+        """
+        from src.agent.engine import MaeveAgent, build_multimodal_human_message
+        from src.agent.tools import get_tools_for_routed_domain
+
+        mock_llm = AsyncMock()
+        mock_llm.model_name = "gpt-6-luna"
+        mock_llm.bind_tools = MagicMock(return_value=mock_llm)
+        mock_llm.bind = MagicMock(return_value=mock_llm)
+        mock_create_model.return_value = mock_llm
+
+        with patch.dict(os.environ, {"MAEVE_UNIFIED_BRAIN": "true", "MAEVE_TELEGRAM_SMART_ONLY": "false"}):
+            agent = MaeveAgent()
+            self.assertFalse(agent._is_unified_smart_mode())
+
+            # 1. Smart Home fast-path
+            res_sh = await agent._router_node({"messages": [HumanMessage(content="Acende a luz do escritório")]})
+            self.assertEqual(res_sh["current_intent"], "smarthome")
+            self.assertEqual(res_sh["brain"], "none")
+            self.assertFalse(res_sh["routing_metadata"]["plan_required"])
+            mock_llm.ainvoke.assert_not_called()
+
+            # 2. Desktop / Spotify fast-path
+            res_desk = await agent._router_node({"messages": [HumanMessage(content="Toca Linkin Park no Spotify")]})
+            self.assertEqual(res_desk["current_intent"], "desktop")
+            self.assertEqual(res_desk["brain"], "none")
+            self.assertFalse(res_desk["routing_metadata"]["plan_required"])
+            mock_llm.ainvoke.assert_not_called()
+
+            # 3. Multimodal (visão) escala para Sonnet sem router LLM
+            img_msg = build_multimodal_human_message("O que está aberto na minha tela?", image_base64="AAAA")
+            res_vis = await agent._router_node({"messages": [img_msg]})
+            self.assertEqual(res_vis["brain"], "sonnet")
+            self.assertEqual(res_vis["current_intent"], "general")
+            mock_llm.ainvoke.assert_not_called()
+
+        # 4. Particionamento enxuto de tools (zero Tool Bloat)
+        sh_tools = get_tools_for_routed_domain("smarthome")
+        desk_tools = get_tools_for_routed_domain("desktop")
+        chat_tools = get_tools_for_routed_domain("chat")
+        self.assertEqual(len(sh_tools), 4)
+        self.assertEqual(len(desk_tools), 6)
+        self.assertEqual(len(chat_tools), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -67,6 +67,12 @@ from src.agent.tools.mcp_bridge import (
 
 # Catálogo canônico unificado derivado diretamente do servidor FastMCP (Sprint 24)
 FASTMCP_TOOLS: List[BaseTool] = fastmcp_bridge.get_all_tools()
+SMARTHOME_TOOLS: List[BaseTool] = fastmcp_bridge.get_tools_for_domain("smarthome")
+DESKTOP_TOOLS: List[BaseTool] = fastmcp_bridge.get_tools_for_domain("desktop")
+
+# Registra os novos domínios no registry mantendo compatibilidade total com domínios legados
+DOMAIN_TOOL_REGISTRY["smarthome"] = SMARTHOME_TOOLS
+DOMAIN_TOOL_REGISTRY["desktop"] = DESKTOP_TOOLS
 
 # Ferramentas operacionais complementares (TickTick CRUD completo, leitura de notas Obsidian e listagem de lembretes)
 # que não existem no servidor maeve FastMCP porque no Antigravity são providas pelo servidor MCP dedicado do TickTick.
@@ -128,5 +134,35 @@ def get_tools_for_intent(intent: str) -> List[BaseTool]:
     """Retorna o subconjunto de ferramentas estritamente necessário para o domínio informado."""
     if intent == "unified":
         return list(UNIFIED_AGENT_TOOLS)
-    return DOMAIN_TOOL_REGISTRY.get(intent, ALL_TOOLS)
+    return DOMAIN_TOOL_REGISTRY.get(intent, UNIFIED_AGENT_TOOLS)
+
+
+def get_tools_for_routed_domain(intent: str) -> List[BaseTool]:
+    """
+    Retorna o subconjunto enxuto (FastMCP + operacional) para roteamento 2-Tier sem Tool Bloat:
+    - smarthome: apenas 4 tools de casa inteligente
+    - desktop: apenas 6 tools de desktop/Spotify/mídia
+    - chat: 0 tools
+    - search: 2 tools (web_search, deep_research)
+    - reminders: 2 tools (set_reminder, list_active_reminders + get_personal_context)
+    - tasks: tools do TickTick (FastMCP + CRUD operacional)
+    - knowledge: tools do Obsidian/Segundo Cérebro (FastMCP + leitura/pastas)
+    - general: catálogo unificado completo
+    """
+    key = str(intent or "general").strip().lower()
+    if key == "chat":
+        return []
+    if key == "smarthome":
+        return list(SMARTHOME_TOOLS)
+    if key == "desktop":
+        return list(DESKTOP_TOOLS)
+    if key == "search":
+        return list(fastmcp_bridge.get_tools_for_domain("search") or SEARCH_TOOLS)
+    if key == "reminders":
+        return _deduplicate_tools([fastmcp_bridge.get_tools_for_domain("reminders"), REMINDER_TOOLS])
+    if key == "tasks":
+        return _deduplicate_tools([fastmcp_bridge.get_tools_for_domain("tasks"), TASK_TOOLS])
+    if key == "knowledge":
+        return _deduplicate_tools([fastmcp_bridge.get_tools_for_domain("knowledge"), KNOWLEDGE_TOOLS])
+    return list(UNIFIED_AGENT_TOOLS)
 

@@ -284,7 +284,7 @@ class TestTelegramMCPParity(unittest.IsolatedAsyncioTestCase):
         mock_smart.bind_tools = MagicMock(return_value=mock_smart)
         mock_smart.bind = MagicMock(return_value=mock_smart)
 
-        async def capture_invoke(msgs):
+        async def capture_invoke(msgs, **kwargs):
             captured_prompt_messages.extend(msgs)
             return AIMessage(content="Resposta limpa do Single-Brain Smart.")
 

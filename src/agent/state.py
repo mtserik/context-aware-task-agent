@@ -1,7 +1,7 @@
 from typing import Annotated, TypedDict, Dict, Any, Optional, Literal
 from langgraph.graph.message import add_messages
 
-IntentDomain = Literal["tasks", "knowledge", "search", "reminders", "chat", "general"]
+IntentDomain = Literal["tasks", "knowledge", "search", "reminders", "smarthome", "desktop", "chat", "general"]
 CognitiveBrain = Literal["sonnet", "terra", "none"]
 
 # Domain Model do LangGraph

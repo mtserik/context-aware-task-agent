@@ -36,6 +36,7 @@ from src.agent.tools import (
     REMINDER_TOOLS,
     SEARCH_TOOLS,
     get_tools_for_intent,
+    get_tools_for_routed_domain,
     get_unified_agent_tools,
     # Re-export tools for backward compatibility
     create_ticktick_task,
@@ -322,10 +323,10 @@ def create_chat_model(
         "streaming": True,
     }
 
-    # Modelos com raciocínio (GPT-5.x, Luna, Terra, Sol, o1, o3):
+    # Modelos com raciocínio (GPT-5.x, GPT-6.x, Luna, Terra, Sol, o1, o3):
     # No endpoint /v1/chat/completions, tools exigem explicitamente reasoning_effort='none'
     is_reasoning_model = (
-        model_name_clean.lower().startswith(("gpt-5", "o1", "o3"))
+        model_name_clean.lower().startswith(("gpt-5", "gpt-6", "o1", "o3"))
         or any(k in model_name_clean.lower() for k in ["luna", "terra", "sol"])
         or os.getenv("MAEVE_FORCE_REASONING_EFFORT_NONE", "false").lower() == "true"
     )
@@ -341,9 +342,9 @@ class MaeveAgent:
     Responsabilidade Única: Gerenciar a máquina de estados, roteamento por intenção e execução do modelo.
     """
     def __init__(self, checkpointer=None):
-        fast_model_name = os.getenv("MAEVE_FAST_MODEL", "gpt-5.6-luna")
+        fast_model_name = os.getenv("MAEVE_FAST_MODEL", "gpt-6-luna")
         planner_model_name = os.getenv("MAEVE_PLANNER_MODEL", "gpt-5.6-terra")
-        smart_model_name = os.getenv("MAEVE_SMART_MODEL", "claude-3-5-sonnet-20241022")
+        smart_model_name = os.getenv("MAEVE_SMART_MODEL", "claude-sonnet-5-6")
 
         # Modelos base da Hierarquia Cognitiva Tri-Tier (Sonnet Brain, Terra Brain, Luna Executor)
         self.fast_model_base = create_chat_model(fast_model_name, temperature=0, max_tokens=2048)
@@ -378,13 +379,14 @@ class MaeveAgent:
     @staticmethod
     def _is_unified_smart_mode() -> bool:
         """
-        Modo Single-Brain Smart ReAct (padrão 2.1 — Paridade com Antigravity MCP):
-        O modelo de fronteira (MAEVE_SMART_MODEL) assume diretamente o ciclo ReAct com
-        o catálogo unificado de ferramentas (FastMCP + CRUD TickTick/Obsidian), sem
-        roteador intermediário, sem inércia de domínio e sem split Planner -> Executor.
+        Modo Single-Brain Smart (opt-in via MAEVE_TELEGRAM_SMART_ONLY=true):
+        Envia 100% dos turnos diretamente ao modelo de fronteira com todas as ferramentas.
+        Por padrão (`false`), usa o Roteamento Híbrido 2-Tier (Fast-Path $0 + GPT-6 Luna
+        com particionamento de tools para tarefas rotineiras, escalando para Claude Sonnet
+        apenas em raciocínio complexo, visão detalhada ou Obsidian denso).
         """
         unified_brain = os.getenv("MAEVE_UNIFIED_BRAIN", "true").lower() == "true"
-        smart_only = os.getenv("MAEVE_TELEGRAM_SMART_ONLY", "true").lower() == "true"
+        smart_only = os.getenv("MAEVE_TELEGRAM_SMART_ONLY", "false").lower() == "true"
         return unified_brain and smart_only
 
     def _build_graph(self, checkpointer):
@@ -509,7 +511,37 @@ class MaeveAgent:
                     "plan": None,
                 }
 
-        # 3. Heurística Fast-Path: O(1) para saudações e acks isolados
+        # 3. Heurística Fast-Path Camada 0: O(1) custo $0 (<1ms) antes de qualquer chamada de roteador LLM
+        has_attached_image = isinstance(last_msg.content, list) and any(
+            isinstance(blk, dict) and blk.get("type") in ("image", "image_url")
+            for blk in last_msg.content
+        )
+        explicit_smart_re = re.compile(
+            r"\b(usa\s+o\s+sonnet|modo\s+smart|pensa\s+fundo|analisa\s+a\s+fundo|"
+            r"arquitetura|demonstra[çc][ãa]o|dedu[çc][ãa]o\s+matem[áa]tica|"
+            r"prova\s+matem[áa]tica|refator[ae]|code\s*review|deep\s*research)\b",
+            re.IGNORECASE,
+        )
+        is_explicit_smart = bool(explicit_smart_re.search(text_clean))
+
+        if has_attached_image:
+            logger.info("[Router Fast-Path]: Imagem anexada (Screen/Webcam Vision) -> GENERAL / SMART (Sonnet)")
+            return {
+                "current_intent": "general",
+                "active_domain": "general",
+                "routing_metadata": {
+                    "complexity": 4,
+                    "model": "smart",
+                    "domain": "general",
+                    "brain": "sonnet",
+                    "reason": "Entrada multimodal com imagem anexada (Visão)",
+                    "plan_required": False,
+                    "clarification_needed": False,
+                },
+                "brain": "sonnet",
+                "plan": None,
+            }
+
         greeting_patterns = r"^(oi|olá|ola|bom dia|boa tarde|boa noite|valeu|obrigado|tchau|até mais|falou|ok|show|beleza|blz)(\s+(maeve|tudo bem|td bem))?[\.\!\?]*$"
 
         if not has_pending_question and re.match(greeting_patterns, text_clean):
@@ -521,10 +553,62 @@ class MaeveAgent:
                     "complexity": 1,
                     "model": "fast",
                     "domain": "chat",
+                    "brain": "none",
                     "reason": "Heuristic fast-path: trivial query/greeting",
                     "plan_required": False,
                     "clarification_needed": False,
                 },
+                "brain": "none",
+                "plan": None,
+            }
+
+        smarthome_fast_re = re.compile(
+            r"\b(acend[aeio]|apag[aeo]|interruptor(?:es)?|luz(?:es)?|l[âa]mpada(?:s)?|"
+            r"aspirador|rob[ôo]\s+aspirador|xiaomi|zinnia|hisense|lava\s+e\s+seca|"
+            r"lavadora|m[áa]quina\s+de\s+lavar|home\s+assistant|dispositivos?\s+inteligentes?|smart\s*home)\b",
+            re.IGNORECASE,
+        )
+        if not has_obsidian and not has_ticktick and not is_explicit_smart and smarthome_fast_re.search(text_clean):
+            logger.info("[Router Fast-Path]: Comando Smart Home detectado -> SMARTHOME / FAST (4 tools)")
+            return {
+                "current_intent": "smarthome",
+                "active_domain": "smarthome",
+                "routing_metadata": {
+                    "complexity": 1,
+                    "model": "fast",
+                    "domain": "smarthome",
+                    "brain": "none",
+                    "reason": "Deterministic fast-path: Smart Home (Home Assistant)",
+                    "plan_required": False,
+                    "clarification_needed": False,
+                },
+                "brain": "none",
+                "plan": None,
+            }
+
+        desktop_fast_re = re.compile(
+            r"\b(spotify|toca(?:r)?\s+(?:uma\s+|a\s+)?|coloca(?:r)?\s+(?:uma\s+)?m[úu]sica|"
+            r"p[õo]e\s+(?:uma\s+)?m[úu]sica|pr[óo]xima\s+(?:m[úu]sica|faixa)|faixa\s+anterior|"
+            r"pausa(?:r)?\s+(?:a\s+)?m[úu]sica|aumenta(?:r)?\s+(?:o\s+)?volume|diminui(?:r)?\s+(?:o\s+)?volume|"
+            r"muta(?:r)?|abr[aei]r?\s+(?:o\s+|a\s+)?(?:spotify|obsidian|chrome|edge|vscode|vs\s*code|calculadora|bloco\s+de\s+notas|terminal|explorer)|"
+            r"processos?\s+abertos?|janelas?\s+abertas?|o\s+que\s+est[áa]\s+aberto)\b",
+            re.IGNORECASE,
+        )
+        if not has_obsidian and not has_ticktick and not is_explicit_smart and desktop_fast_re.search(text_clean):
+            logger.info("[Router Fast-Path]: Comando Desktop/Mídia detectado -> DESKTOP / FAST (6 tools)")
+            return {
+                "current_intent": "desktop",
+                "active_domain": "desktop",
+                "routing_metadata": {
+                    "complexity": 1,
+                    "model": "fast",
+                    "domain": "desktop",
+                    "brain": "none",
+                    "reason": "Deterministic fast-path: Desktop / Spotify / Media",
+                    "plan_required": False,
+                    "clarification_needed": False,
+                },
+                "brain": "none",
                 "plan": None,
             }
 
@@ -639,13 +723,15 @@ class MaeveAgent:
             if is_confirmation:
                 brain = "none"
                 plan_required = False
-            elif domain == "knowledge" or decision.get("complexity", 1) >= 4:
+            elif domain == "knowledge" or decision.get("complexity", 1) >= 4 or is_explicit_smart:
                 brain = "sonnet"
                 plan_required = not unified_brain
-            elif domain == "tasks" or decision.get("complexity", 1) >= 2 or bool(decision.get("plan_required", False)):
+            elif not unified_brain and (domain == "tasks" or decision.get("complexity", 1) >= 2 or bool(decision.get("plan_required", False))):
                 brain = "terra"
                 plan_required = True
             else:
+                # Modo 2-Tier moderno (MAEVE_UNIFIED_BRAIN=true): tarefas simples/rotineiras executam
+                # diretamente no Fast (GPT-6 Luna) sem double-hop de Planner.
                 brain = "none"
                 plan_required = False
 
@@ -788,13 +874,11 @@ class MaeveAgent:
 
         is_anthropic = _is_anthropic_model(base_model)
 
-        # 1. Tool Binding com Anthropic Tool Caching
-        # No modo Single-Brain Smart, o catálogo de ferramentas é constante (UNIFIED_AGENT_TOOLS),
-        # maximizando acertos de Prompt Caching da Anthropic e garantindo paridade total com o MCP.
+        # 1. Tool Binding com Particionamento por Domínio (evita Tool Bloat) e Anthropic Tool Caching
         if unified_smart:
             active_tools = get_unified_agent_tools()
         else:
-            active_tools = get_tools_for_intent(current_intent)
+            active_tools = get_tools_for_routed_domain(current_intent)
 
         if active_tools:
             if is_anthropic and _ANTHROPIC_AVAILABLE:
@@ -809,10 +893,12 @@ class MaeveAgent:
             llm = base_model
 
         # 2. Poda de Tool Messages e Compactação Hierárquica de Histórico da Sessão Atual
+        active_tier = "fast" if base_model == self.fast_model_base else "smart"
+        history_limit = 12 if active_tier == "fast" else 24
         pruned_messages = prune_tool_messages(state['messages'])
         compacted_messages = await self.summarizer.compact_history(pruned_messages)
         session_summary, non_summary_messages = RollingMemorySummarizer.extract_existing_summary(compacted_messages)
-        final_messages = _sanitize_message_history(non_summary_messages, limit=30)
+        final_messages = _sanitize_message_history(non_summary_messages, limit=history_limit)
 
         # 3. Extração de Contexto do Usuário
         user_msg = next((m for m in reversed(final_messages) if isinstance(m, HumanMessage)), None)
@@ -856,7 +942,6 @@ class MaeveAgent:
             )
 
         temporal = _resolve_temporal_context()
-        active_tier = "fast" if base_model == self.fast_model_base else "smart"
         session_context = state.get("session_context")
         if not session_context:
             try:
@@ -921,6 +1006,22 @@ class MaeveAgent:
 
         try:
             response = await llm.ainvoke(prompt_messages, config={"tags": ["maeve_response_llm"]})
+            usage = getattr(response, "usage_metadata", None) or {}
+            in_tok = usage.get("input_tokens", "?")
+            out_tok = usage.get("output_tokens", "?")
+            in_details = usage.get("input_token_details") or {}
+            cached_tok = in_details.get("cache_read", in_details.get("cached_tokens", 0))
+            model_label = getattr(base_model, "model_name", None) or getattr(base_model, "model", active_tier)
+            logger.info(
+                "💰 [LLM Usage] tier=%s | domain=%s | model=%s | tools=%d | in=%s | cached=%s | out=%s",
+                active_tier,
+                current_intent,
+                model_label,
+                len(active_tools),
+                in_tok,
+                cached_tok,
+                out_tok,
+            )
             return {"messages": [response]}
         except Exception as e:
             err_msg = str(e)
