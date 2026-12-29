@@ -313,9 +313,11 @@ class DesktopGatewayService:
             }
 
         clean_filter = re.sub(r"[^a-zA-Z0-9._\-\s]", "", str(filter_name or "")).strip()
+        utf8_prefix = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
         if clean_filter:
             ps_cmd = (
-                f"$q = '{clean_filter}'.ToLower(); "
+                utf8_prefix
+                + f"$q = '{clean_filter}'.ToLower(); "
                 "$procs = Get-Process -ErrorAction SilentlyContinue | Where-Object { "
                 "$_.ProcessName.ToLower().Contains($q) -or ($_.MainWindowTitle -and $_.MainWindowTitle.ToLower().Contains($q)) "
                 "}; "
@@ -325,7 +327,8 @@ class DesktopGatewayService:
             )
         else:
             ps_cmd = (
-                "$wins = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.Trim() -ne '' } | "
+                utf8_prefix
+                + "$wins = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle.Trim() -ne '' } | "
                 "Sort-Object WorkingSet64 -Descending | Select-Object -First 25 ProcessName, Id, "
                 "@{N='MemMB';E={[math]::Round($_.WorkingSet64/1MB,1)}}, MainWindowTitle; "
                 "$wins | Format-Table -AutoSize | Out-String -Width 180"
@@ -336,6 +339,8 @@ class DesktopGatewayService:
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=6,
                 creationflags=_CREATE_NO_WINDOW,
             )
@@ -388,10 +393,13 @@ class DesktopGatewayService:
                 return {"success": False, "message": f"Diretório inválido: '{cand}'."}
 
         try:
+            ps_command = f"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {command.strip()}"
             proc = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command.strip()],
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_command],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=8,
                 cwd=work_dir,
                 creationflags=_CREATE_NO_WINDOW,

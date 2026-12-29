@@ -33,7 +33,7 @@ class SileroVADConfig:
     window_size_samples: int = 512  # 32ms @ 16kHz
     context_size_samples: int = 64
     prob_threshold: float = 0.36
-    db_threshold: float = 30.0
+    db_threshold: float = 34.0
     required_hits: int = 2  # ~64ms para iniciar fala (captura wake word curta 'Maeve')
     required_misses: int = 9  # ~288ms por estágio (~576ms total ACTIVE->INACTIVE->IDLE)
     smoothing_window: int = 3

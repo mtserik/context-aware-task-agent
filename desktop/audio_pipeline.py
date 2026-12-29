@@ -7,6 +7,7 @@ Pipeline de Áudio Full-Duplex baseado no `Open-LLM-VTuber`:
 """
 import asyncio
 import logging
+import sys
 import threading
 import time
 from typing import Awaitable, Callable, List, Optional, Tuple
@@ -76,6 +77,7 @@ class FullDuplexAudioPipeline:
         self._manual_listen = threading.Event()
         self._armed_subtitle = "🎤 Ouvindo... pode falar"
         self._armed_timeout_sec = 7.0
+        self._last_chime_wav: Optional[bytes] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._stream_thread: Optional[threading.Thread] = None
 
@@ -159,44 +161,71 @@ class FullDuplexAudioPipeline:
 
     def _play_tone_sequence(self, notes: List[Tuple[float, float, float]]) -> None:
         """
-        Sintetiza um chime suave em memória (tom fundamental + harmônico leve, sem clicks).
+        Sintetiza um chime harmônico em WAV PCM 44.1kHz em memória e toca via `winsound`
+        (Windows nativo, sem conflito com PortAudio/sounddevice) com 160ms de lead-in
+        silencioso para acordar saídas HDMI/DisplayPort (NVIDIA High Definition Audio).
         `notes`: lista de `(freq_hz, duration_s, gain)`.
         """
         try:
-            import sounddevice as sd
-
-            sr = 24000
-            parts = []
+            sr = 44100
+            # Lead-in de 160ms com dither inaudível acorda o link HDMI/DP antes da 1ª nota
+            lead_in = np.zeros(int(sr * 0.16), dtype=np.float32)
+            tail = np.zeros(int(sr * 0.08), dtype=np.float32)
+            parts = [lead_in]
             for freq, dur, gain in notes:
                 n = max(1, int(sr * dur))
                 t = np.linspace(0.0, dur, n, endpoint=False)
-                # Envelope ataque rápido (10ms) + decaimento exponencial suave
-                attack_n = min(n // 3, int(sr * 0.010))
-                env = np.exp(-t * (4.5 / max(dur, 0.04)))
+                attack_n = min(n // 4, int(sr * 0.012))
+                env = np.exp(-t * (3.2 / max(dur, 0.05)))
                 if attack_n > 0:
                     env[:attack_n] *= np.linspace(0.0, 1.0, attack_n)
                 wave = (
-                    0.82 * np.sin(2.0 * np.pi * freq * t)
-                    + 0.18 * np.sin(2.0 * np.pi * (freq * 2.0) * t)
+                    0.78 * np.sin(2.0 * np.pi * freq * t)
+                    + 0.22 * np.sin(2.0 * np.pi * (freq * 2.0) * t)
                 )
                 parts.append((gain * env * wave).astype(np.float32))
-            if parts:
-                audio = np.concatenate(parts)
-                sd.play(audio, samplerate=sr, blocking=False)
-        except Exception:
-            pass
+            parts.append(tail)
+            audio = np.clip(np.concatenate(parts), -1.0, 1.0)
+            pcm_i16 = (audio * 32767.0).astype("<i2").tobytes()
+
+            if sys.platform == "win32":
+                from io import BytesIO
+                import wave as wave_mod
+                import winsound
+
+                buf = BytesIO()
+                with wave_mod.open(buf, "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sr)
+                    wf.writeframes(pcm_i16)
+                # winsound não permite SND_MEMORY | SND_ASYNC juntos: roda síncrono em thread daemon leve
+                wav_bytes = buf.getvalue()
+                self._last_chime_wav = wav_bytes
+                threading.Thread(
+                    target=winsound.PlaySound,
+                    args=(wav_bytes, winsound.SND_MEMORY),
+                    daemon=True,
+                ).start()
+                return
+
+            import sounddevice as sd
+
+            sd.play(audio, samplerate=sr, blocking=False)
+        except Exception as err:
+            logger.warning("Aviso ao reproduzir chime sonoro: %s", err)
 
     def _play_listen_beep(self) -> None:
-        """Chime ascendente claro (D5 -> A5, ~180ms) indicando que o microfone abriu."""
-        self._play_tone_sequence([(587.33, 0.08, 0.24), (880.0, 0.11, 0.24)])
+        """Chime ascendente nítido (E5 -> B5) indicando que o microfone abriu."""
+        self._play_tone_sequence([(659.25, 0.11, 0.42), (987.77, 0.18, 0.42)])
 
     def play_ack_chime(self) -> None:
-        """Chime curto e discreto confirmando que o comando direto ('Maeve, ...') foi ouvido."""
-        self._play_tone_sequence([(740.0, 0.06, 0.17), (987.77, 0.08, 0.17)])
+        """Chime curto confirmando que o comando direto ('Maeve, ...') foi ouvido."""
+        self._play_tone_sequence([(783.99, 0.09, 0.34), (1046.50, 0.14, 0.34)])
 
     def _play_close_chime(self) -> None:
         """Chime descendente suave indicando que a janela de escuta fechou por timeout."""
-        self._play_tone_sequence([(659.25, 0.065, 0.14), (440.0, 0.085, 0.14)])
+        self._play_tone_sequence([(659.25, 0.09, 0.28), (440.0, 0.15, 0.28)])
 
     def _init_models(self) -> None:
         try:
