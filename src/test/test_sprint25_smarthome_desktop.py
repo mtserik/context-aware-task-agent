@@ -167,6 +167,7 @@ class TestSprint25SmartHomeDesktop(unittest.IsolatedAsyncioTestCase):
         tools = server._tool_manager._tools
 
         # Smart Home tools
+        self.assertIn("list_smart_devices", tools)
         self.assertIn("control_vacuum", tools)
         self.assertIn("control_switch", tools)
         self.assertIn("get_device_status", tools)
@@ -180,6 +181,85 @@ class TestSprint25SmartHomeDesktop(unittest.IsolatedAsyncioTestCase):
         with patch("subprocess.Popen"):
             result_str = await tools["launch_desktop_app"].fn(app_name="obsidian")
             self.assertIn("Obsidian", result_str)
+
+    async def test_hass_service_routes_via_desktop_bridge_when_connected(self):
+        """Valida roteamento de chamadas HASS via DesktopBridge quando HASS roda local no Windows."""
+        hass = HomeAssistantService(base_url="http://localhost:8123", access_token="")
+        mock_bridge = MagicMock()
+        mock_bridge.is_connected = True
+        mock_bridge.send_command = AsyncMock(return_value={
+            "success": True,
+            "status_code": 200,
+            "data": [{"entity_id": "switch.zinnia_escritorio", "state": "on"}],
+        })
+
+        with patch("src.services.registry.get_desktop_bridge", return_value=mock_bridge):
+            self.assertTrue(hass.is_configured)
+            states = await hass.get_states()
+            self.assertEqual(len(states), 1)
+            self.assertEqual(states[0]["entity_id"], "switch.zinnia_escritorio")
+            mock_bridge.send_command.assert_awaited_once()
+
+    async def test_smarthome_friendly_name_resolution_and_summary(self):
+        """Valida resolução fuzzy por nome amigável (escritório, lava e seca) e listagem filtrada."""
+        mock_hass = MagicMock()
+        mock_hass.is_configured = True
+        mock_hass.get_states = AsyncMock(return_value=[
+            {"entity_id": "sun.sun", "state": "above_horizon", "attributes": {"friendly_name": "Sun"}},
+            {"entity_id": "switch.zinnia_escritorio", "state": "off", "attributes": {"friendly_name": "Luz Escritório"}},
+            {"entity_id": "sensor.hisense_lava_e_seca", "state": "running", "attributes": {"friendly_name": "Lava e Seca Hisense", "remaining_time": "42 min"}},
+        ])
+        mock_hass.call_service = AsyncMock(return_value={"success": True, "message": "OK"})
+        mock_hass.get_entity_state = AsyncMock(return_value={
+            "state": "running",
+            "attributes": {"friendly_name": "Lava e Seca Hisense", "remaining_time": "42 min"},
+        })
+
+        domain = SmartHomeDomainService(hass_service=mock_hass)
+
+        # Resolve "escritório" (com acento) -> switch.zinnia_escritorio
+        res = await domain.control_switch("acender", "escritório")
+        self.assertTrue(res["success"])
+        mock_hass.call_service.assert_called_with(
+            domain="switch", service="turn_on", service_data={"entity_id": "switch.zinnia_escritorio"}
+        )
+
+        # Resolve "lava e seca" -> sensor.hisense_lava_e_seca com telemetria formatada
+        st = await domain.get_device_status("lava e seca")
+        self.assertTrue(st["success"])
+        self.assertIn("42 min", st["message"])
+
+        # Lista filtrada omite sun.sun e inclui switch + sensor
+        summary = await domain.list_devices_summary()
+        self.assertIn("switch.zinnia_escritorio", summary)
+        self.assertIn("sensor.hisense_lava_e_seca", summary)
+        self.assertNotIn("sun.sun", summary)
+
+    def test_desktop_hass_proxy_security_validation(self):
+        """Valida whitelist de segurança do proxy HASS no RiskTierGate."""
+        from desktop.hass_proxy import validate_hass_request
+        from desktop.risk_gate import RiskLevel, RiskTierGate
+
+        self.assertTrue(validate_hass_request("GET", "/api/states")[0])
+        self.assertTrue(validate_hass_request("GET", "/api/states/switch.zinnia_sala")[0])
+        self.assertTrue(validate_hass_request("POST", "/api/services/switch/turn_on")[0])
+        self.assertTrue(validate_hass_request("POST", "/api/services/vacuum/start")[0])
+
+        # Rotas perigosas ou fora da whitelist devem ser bloqueadas
+        self.assertFalse(validate_hass_request("POST", "/api/services/shell_command/run")[0])
+        self.assertFalse(validate_hass_request("POST", "/api/services/hassio/host_reboot")[0])
+        self.assertFalse(validate_hass_request("GET", "/api/config")[0])
+        self.assertFalse(validate_hass_request("DELETE", "/api/states/switch.zinnia_sala")[0])
+
+        gate = RiskTierGate()
+        self.assertEqual(
+            gate.classify("hass_request", {"method": "POST", "path": "/api/services/switch/turn_on"}),
+            RiskLevel.SAFE,
+        )
+        self.assertEqual(
+            gate.classify("hass_request", {"method": "POST", "path": "/api/services/shell_command/pwn"}),
+            RiskLevel.BLOCKED,
+        )
 
 
 if __name__ == "__main__":

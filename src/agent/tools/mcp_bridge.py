@@ -321,7 +321,7 @@ class FastMCPToolBridge:
             "search": ["web_search", "deep_research"],
             "operatives": ["dispatch_operative", "get_operative_status"],
             "heartbeat": ["heartbeat_status"],
-            "smarthome": ["control_vacuum", "control_switch", "get_device_status"],
+            "smarthome": ["list_smart_devices", "control_vacuum", "control_switch", "get_device_status"],
             "desktop": [
                 "launch_desktop_app",
                 "open_browser_url",

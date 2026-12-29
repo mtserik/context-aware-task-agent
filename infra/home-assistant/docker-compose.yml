@@ -1,0 +1,12 @@
+# Home Assistant (Docker local no Windows — migração futura: copiar ./config para Raspberry Pi)
+services:
+  homeassistant:
+    container_name: maeve-homeassistant
+    image: ghcr.io/home-assistant/home-assistant:stable
+    restart: unless-stopped
+    environment:
+      - TZ=America/Sao_Paulo
+    ports:
+      - "8123:8123"
+    volumes:
+      - ./config:/config

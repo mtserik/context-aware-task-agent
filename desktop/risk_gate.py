@@ -4,6 +4,7 @@ from enum import Enum
 import re
 from typing import Any, Awaitable, Callable, Dict, Optional
 
+from desktop.hass_proxy import execute_local_hass_request, validate_hass_request
 from src.services.desktop_gateway import (
     ALLOWED_APPS,
     DesktopGatewayService,
@@ -90,6 +91,13 @@ class RiskTierGate:
             ok, _reason = validate_readonly_command(raw_cmd)
             return RiskLevel.SAFE if ok else RiskLevel.BLOCKED
 
+        if cmd == "hass_request":
+            ok, _reason = validate_hass_request(
+                str(payload.get("method") or ""),
+                str(payload.get("path") or ""),
+            )
+            return RiskLevel.SAFE if ok else RiskLevel.BLOCKED
+
         return RiskLevel.CONFIRM
 
     def _execute_local(self, command: str, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -108,6 +116,12 @@ class RiskTierGate:
             return self._gateway.run_readonly_command(
                 str(payload.get("command") or ""),
                 cwd=str(payload.get("cwd") or "") or None,
+            )
+        if cmd == "hass_request":
+            return execute_local_hass_request(
+                method=str(payload.get("method") or "GET"),
+                path=str(payload.get("path") or ""),
+                payload=payload.get("payload") if isinstance(payload.get("payload"), dict) else None,
             )
 
         return {
@@ -155,6 +169,9 @@ class RiskTierGate:
                     "message": f"Comando '{command}' cancelado pelo usuário.",
                 }
 
-        result = self._execute_local(command, args)
+        if str(command or "").strip().lower() == "hass_request":
+            result = await asyncio.to_thread(self._execute_local, command, args)
+        else:
+            result = self._execute_local(command, args)
         result["risk_level"] = level.value
         return result
