@@ -163,6 +163,27 @@ class DatabaseService:
                 """)
                 await cur.execute("ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS last_extracted_session INT DEFAULT 0")
 
+                # Tabela de Jobs Assíncronos dos Operatives (Fase 2 — OpenJarvis Background Engine)
+                await cur.execute("""
+                    CREATE TABLE IF NOT EXISTS agent_jobs (
+                        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+                        user_id TEXT NOT NULL,
+                        chat_id TEXT NOT NULL,
+                        job_type TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'PENDING',
+                        payload JSONB DEFAULT '{}'::jsonb,
+                        result JSONB,
+                        error TEXT,
+                        attempts INT DEFAULT 0,
+                        notify_telegram BOOLEAN DEFAULT TRUE,
+                        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                        started_at TIMESTAMP WITH TIME ZONE,
+                        completed_at TIMESTAMP WITH TIME ZONE
+                    )
+                """)
+                await cur.execute("CREATE INDEX IF NOT EXISTS idx_agent_jobs_status ON agent_jobs(status, created_at DESC)")
+                await cur.execute("CREATE INDEX IF NOT EXISTS idx_agent_jobs_user ON agent_jobs(user_id, created_at DESC)")
+
                 logger.info("Tabelas customizadas verificadas/criadas no Supabase.")
 
     async def close(self):
@@ -653,5 +674,274 @@ class DatabaseService:
         except Exception as e:
             logger.warning("Erro ao buscar session_info: %s", e)
             return None
+
+    # --- Persistência de Jobs Assíncronos (Operatives — Fase 2) ---
+
+    def _get_memory_jobs(self) -> Dict[str, Dict[str, Any]]:
+        """Fallback em memória lazy para agent_jobs (resiliente a __new__ e Supabase offline)."""
+        store = getattr(self, "_memory_jobs", None)
+        if store is None:
+            store = {}
+            self._memory_jobs = store
+        return store
+
+    @staticmethod
+    def _parse_json_field(val: Any, default: Any = None) -> Any:
+        if val is None:
+            return default
+        if isinstance(val, (dict, list)):
+            return val
+        if isinstance(val, str):
+            try:
+                return json.loads(val)
+            except Exception:
+                return default
+        return default
+
+    @classmethod
+    def _row_to_agent_job(cls, r: Any) -> Dict[str, Any]:
+        return {
+            "id": str(r[0]),
+            "user_id": str(r[1]),
+            "chat_id": str(r[2]),
+            "job_type": str(r[3]),
+            "status": str(r[4]),
+            "payload": cls._parse_json_field(r[5], {}),
+            "result": cls._parse_json_field(r[6], None),
+            "error": r[7],
+            "attempts": int(r[8] or 0),
+            "notify_telegram": bool(r[9]) if r[9] is not None else True,
+            "created_at": r[10].isoformat() if hasattr(r[10], "isoformat") else r[10],
+            "started_at": r[11].isoformat() if hasattr(r[11], "isoformat") else r[11],
+            "completed_at": r[12].isoformat() if hasattr(r[12], "isoformat") else r[12],
+        }
+
+    async def create_agent_job(
+        self,
+        user_id: str,
+        chat_id: str,
+        job_type: str,
+        payload: Dict[str, Any],
+        notify_telegram: bool = True,
+    ) -> str:
+        """Cria um novo job de Operative em status PENDING."""
+        import uuid
+        from datetime import datetime, timezone
+
+        try:
+            pool = await self.get_pool()
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "INSERT INTO agent_jobs (user_id, chat_id, job_type, status, payload, attempts, notify_telegram) "
+                        "VALUES (%s, %s, %s, 'PENDING', %s, 0, %s) RETURNING id",
+                        (user_id, chat_id, job_type, json.dumps(payload or {}), bool(notify_telegram)),
+                    )
+                    res = await cur.fetchone()
+                    job_id = str(res[0])
+                    self._get_memory_jobs()[job_id] = {
+                        "id": job_id,
+                        "user_id": user_id,
+                        "chat_id": chat_id,
+                        "job_type": job_type,
+                        "status": "PENDING",
+                        "payload": dict(payload or {}),
+                        "result": None,
+                        "error": None,
+                        "attempts": 0,
+                        "notify_telegram": bool(notify_telegram),
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                        "started_at": None,
+                        "completed_at": None,
+                    }
+                    return job_id
+        except Exception as e:
+            logger.warning("Falha ao criar agent_job no Supabase (%s). Usando fallback em memória.", e)
+            job_id = str(uuid.uuid4())
+            self._get_memory_jobs()[job_id] = {
+                "id": job_id,
+                "user_id": user_id,
+                "chat_id": chat_id,
+                "job_type": job_type,
+                "status": "PENDING",
+                "payload": dict(payload or {}),
+                "result": None,
+                "error": None,
+                "attempts": 0,
+                "notify_telegram": bool(notify_telegram),
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "started_at": None,
+                "completed_at": None,
+            }
+            return job_id
+
+    async def mark_agent_job_running(self, job_id: str) -> int:
+        """Marca job como RUNNING e incrementa contador de tentativas."""
+        from datetime import datetime, timezone
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        mem = self._get_memory_jobs().get(job_id)
+        try:
+            pool = await self.get_pool()
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "UPDATE agent_jobs SET status = 'RUNNING', attempts = COALESCE(attempts, 0) + 1, "
+                        "started_at = CURRENT_TIMESTAMP WHERE id = %s RETURNING attempts",
+                        (job_id,),
+                    )
+                    res = await cur.fetchone()
+                    attempts = int(res[0]) if res else 1
+                    if mem is not None:
+                        mem["status"] = "RUNNING"
+                        mem["attempts"] = attempts
+                        mem["started_at"] = now_iso
+                    return attempts
+        except Exception as e:
+            logger.warning("Falha ao marcar agent_job %s como RUNNING no Supabase: %s", job_id, e)
+            if mem is not None:
+                mem["status"] = "RUNNING"
+                mem["attempts"] = int(mem.get("attempts", 0)) + 1
+                mem["started_at"] = now_iso
+                return mem["attempts"]
+            return 1
+
+    async def mark_agent_job_completed(self, job_id: str, result: Dict[str, Any]) -> None:
+        """Marca job como COMPLETED e persiste o resultado estruturado."""
+        from datetime import datetime, timezone
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        mem = self._get_memory_jobs().get(job_id)
+        if mem is not None:
+            mem["status"] = "COMPLETED"
+            mem["result"] = result
+            mem["error"] = None
+            mem["completed_at"] = now_iso
+        try:
+            pool = await self.get_pool()
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "UPDATE agent_jobs SET status = 'COMPLETED', result = %s, error = NULL, "
+                        "completed_at = CURRENT_TIMESTAMP WHERE id = %s",
+                        (json.dumps(result or {}), job_id),
+                    )
+        except Exception as e:
+            logger.warning("Falha ao marcar agent_job %s como COMPLETED no Supabase: %s", job_id, e)
+
+    async def mark_agent_job_failed(self, job_id: str, error: str) -> None:
+        """Marca job como FAILED e persiste a mensagem de erro."""
+        from datetime import datetime, timezone
+
+        clean_err = str(error or "")[:2000]
+        now_iso = datetime.now(timezone.utc).isoformat()
+        mem = self._get_memory_jobs().get(job_id)
+        if mem is not None:
+            mem["status"] = "FAILED"
+            mem["error"] = clean_err
+            mem["completed_at"] = now_iso
+        try:
+            pool = await self.get_pool()
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "UPDATE agent_jobs SET status = 'FAILED', error = %s, "
+                        "completed_at = CURRENT_TIMESTAMP WHERE id = %s",
+                        (clean_err, job_id),
+                    )
+        except Exception as e:
+            logger.warning("Falha ao marcar agent_job %s como FAILED no Supabase: %s", job_id, e)
+
+    async def get_agent_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        """Busca um job por UUID completo ou prefixo (ex.: 8 primeiros caracteres)."""
+        key = str(job_id or "").strip()
+        if not key:
+            return None
+        try:
+            pool = await self.get_pool()
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    select_cols = (
+                        "id, user_id, chat_id, job_type, status, payload, result, error, "
+                        "attempts, notify_telegram, created_at, started_at, completed_at"
+                    )
+                    if len(key) >= 36:
+                        await cur.execute(f"SELECT {select_cols} FROM agent_jobs WHERE id = %s", (key,))
+                    else:
+                        await cur.execute(
+                            f"SELECT {select_cols} FROM agent_jobs WHERE CAST(id AS TEXT) LIKE %s "
+                            "ORDER BY created_at DESC LIMIT 1",
+                            (f"{key}%",),
+                        )
+                    row = await cur.fetchone()
+                    if row:
+                        return self._row_to_agent_job(row)
+                    return None
+        except Exception as e:
+            logger.debug("Fallback em memória em get_agent_job(%s): %s", key, e)
+            store = self._get_memory_jobs()
+            if key in store:
+                return dict(store[key])
+            for jid, data in sorted(
+                store.items(),
+                key=lambda item: str(item[1].get("created_at") or ""),
+                reverse=True,
+            ):
+                if jid.startswith(key):
+                    return dict(data)
+            return None
+
+    async def list_recent_agent_jobs(self, user_id: Optional[str] = None, limit: int = 5) -> List[Dict[str, Any]]:
+        """Lista os jobs mais recentes (opcionalmente filtrados por user_id)."""
+        try:
+            pool = await self.get_pool()
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    select_cols = (
+                        "id, user_id, chat_id, job_type, status, payload, result, error, "
+                        "attempts, notify_telegram, created_at, started_at, completed_at"
+                    )
+                    if user_id:
+                        await cur.execute(
+                            f"SELECT {select_cols} FROM agent_jobs WHERE user_id = %s "
+                            "ORDER BY created_at DESC LIMIT %s",
+                            (user_id, limit),
+                        )
+                    else:
+                        await cur.execute(
+                            f"SELECT {select_cols} FROM agent_jobs ORDER BY created_at DESC LIMIT %s",
+                            (limit,),
+                        )
+                    rows = await cur.fetchall()
+                    return [self._row_to_agent_job(r) for r in rows]
+        except Exception as e:
+            logger.debug("Fallback em memória em list_recent_agent_jobs: %s", e)
+            items = list(self._get_memory_jobs().values())
+            if user_id:
+                items = [j for j in items if j.get("user_id") == user_id]
+            items.sort(key=lambda j: str(j.get("created_at") or ""), reverse=True)
+            return [dict(j) for j in items[:limit]]
+
+    async def get_recoverable_agent_jobs(self, max_attempts: int = 2) -> List[Dict[str, Any]]:
+        """Retorna jobs em PENDING ou RUNNING para auto-recovery no boot."""
+        try:
+            pool = await self.get_pool()
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT id, user_id, chat_id, job_type, status, payload, result, error, "
+                        "attempts, notify_telegram, created_at, started_at, completed_at "
+                        "FROM agent_jobs WHERE status IN ('PENDING', 'RUNNING') "
+                        "ORDER BY created_at ASC"
+                    )
+                    rows = await cur.fetchall()
+                    return [self._row_to_agent_job(r) for r in rows]
+        except Exception as e:
+            logger.debug("Fallback em memória em get_recoverable_agent_jobs: %s", e)
+            return [
+                dict(j)
+                for j in self._get_memory_jobs().values()
+                if j.get("status") in ("PENDING", "RUNNING")
+            ]
 
 

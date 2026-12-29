@@ -73,6 +73,13 @@ async def lifespan(app: FastAPI):
     background_tasks.add(circ_task)
     circ_task.add_done_callback(background_tasks.discard)
 
+    # 3.1 Auto-recovery de Operatives pendentes/interrompidos (Fase 2 — OpenJarvis)
+    from src.services.registry import get_operative_worker_service
+    op_worker = get_operative_worker_service()
+    op_rec_task = asyncio.create_task(op_worker.recover_pending_jobs())
+    background_tasks.add(op_rec_task)
+    op_rec_task.add_done_callback(background_tasks.discard)
+
     # 4. Inicia o MCP Session Manager para transporte HTTP Streamable
     from src.mcp.server import mcp
     async with mcp.session_manager.run():

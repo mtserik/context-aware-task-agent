@@ -27,10 +27,10 @@ class TestSprint24MCPParity(unittest.IsolatedAsyncioTestCase):
     # =========================================================================
 
     def test_fastmcp_server_has_all_canonical_tools(self):
-        """Valida que o servidor FastMCP registra todas as 24 ferramentas canônicas."""
+        """Valida que o servidor FastMCP registra todas as 26 ferramentas canônicas."""
         server = create_mcp_server()
         tools_dict = getattr(server._tool_manager, "_tools", {})
-        self.assertEqual(len(tools_dict), 24)
+        self.assertEqual(len(tools_dict), 26)
 
         expected_tool_names = {
             "memory_search",
@@ -57,6 +57,8 @@ class TestSprint24MCPParity(unittest.IsolatedAsyncioTestCase):
             "launch_desktop_app",
             "open_browser_url",
             "control_media_player",
+            "dispatch_operative",
+            "get_operative_status",
         }
         self.assertEqual(set(tools_dict.keys()), expected_tool_names)
 
@@ -64,7 +66,7 @@ class TestSprint24MCPParity(unittest.IsolatedAsyncioTestCase):
         """Valida que list_tools expõe esquemas válidos para clientes MCP externos (Antigravity CLI/IDE)."""
         server = create_mcp_server()
         tools = await server.list_tools()
-        self.assertEqual(len(tools), 24)
+        self.assertEqual(len(tools), 26)
 
         for t in tools:
             self.assertTrue(bool(t.name))
@@ -93,22 +95,24 @@ class TestSprint24MCPParity(unittest.IsolatedAsyncioTestCase):
         self.assertIn("limit", schema["properties"])
 
     def test_fastmcp_tool_bridge_get_all_tools(self):
-        """Valida que o FastMCPToolBridge converte todas as 24 ferramentas para LangChain."""
+        """Valida que o FastMCPToolBridge converte todas as 26 ferramentas para LangChain."""
         bridge = FastMCPToolBridge(create_mcp_server())
         all_tools = bridge.get_all_tools()
-        self.assertEqual(len(all_tools), 24)
+        self.assertEqual(len(all_tools), 26)
         names = {t.name for t in all_tools}
         self.assertIn("web_search", names)
         self.assertIn("create_task", names)
         self.assertIn("memory_store", names)
         self.assertIn("control_vacuum", names)
         self.assertIn("launch_desktop_app", names)
+        self.assertIn("dispatch_operative", names)
+        self.assertIn("get_operative_status", names)
 
     def test_get_canonical_mcp_tools_global(self):
         """Valida que get_canonical_mcp_tools disponibiliza todas as ferramentas canônicas."""
         canonical = get_canonical_mcp_tools()
-        self.assertEqual(len(canonical), 24)
-        self.assertEqual(len(FASTMCP_TOOLS), 24)
+        self.assertEqual(len(canonical), 26)
+        self.assertEqual(len(FASTMCP_TOOLS), 26)
 
     # =========================================================================
     # 3. Particionamento por Domínio Semântico

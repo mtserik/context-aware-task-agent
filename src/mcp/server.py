@@ -46,6 +46,7 @@ from src.mcp.tools.books import register_book_tools
 from src.mcp.tools.search import register_search_tools
 from src.mcp.tools.smarthome import register_smarthome_tools
 from src.mcp.tools.desktop import register_desktop_tools
+from src.mcp.tools.operatives import register_operative_tools
 from src.mcp.resources.providers import register_resources
 from src.mcp.prompts.persona import register_prompts
 
@@ -82,6 +83,7 @@ def create_mcp_server() -> FastMCP:
     register_search_tools(mcp)
     register_smarthome_tools(mcp)
     register_desktop_tools(mcp)
+    register_operative_tools(mcp)
 
     # Registra Resources de dados (persona, briefing, temporal, vault)
     register_resources(mcp)
@@ -91,10 +93,7 @@ def create_mcp_server() -> FastMCP:
 
     logger.info(
         "Maeve FastMCP Server inicializado com %d tools, resources e prompts.",
-        15,  # memory_search, memory_store, append_session_note, search_knowledge, sync_knowledge,
-             # list_today_tasks, create_task, get_personal_context, set_reminder,
-             # log_decision, batch_move_obsidian_notes, log_cultural_review,
-             # log_daily_journal, log_user_insight, create_focus_block
+        26,
     )
     return mcp
 

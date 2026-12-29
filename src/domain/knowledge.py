@@ -1,3 +1,4 @@
+import asyncio
 import os
 import yaml
 import hashlib
@@ -7,6 +8,19 @@ from src.domain.models import KnowledgeResult
 from src.services.registry import get_obsidian_service, get_vector_db_service
 from src.services.obsidian import ObsidianService, sanitize_vault_filename
 from src.services.vector_db import VectorDBService
+
+# Lock transacional de escrita no Vault (por event loop) para evitar corrida
+# sync -> write -> push entre múltiplos Operatives rodando em paralelo.
+_VAULT_WRITE_LOCKS: Dict[int, asyncio.Lock] = {}
+
+
+def _get_vault_write_lock() -> asyncio.Lock:
+    loop_id = id(asyncio.get_running_loop())
+    lock = _VAULT_WRITE_LOCKS.get(loop_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _VAULT_WRITE_LOCKS[loop_id] = lock
+    return lock
 
 class KnowledgeDomainService:
     """
@@ -50,12 +64,13 @@ class KnowledgeDomainService:
             relative_path = os.path.join(folder, filename).replace("\\", "/")
             commit_msg = f"Maeve: Criou nota '{clean_title}' em {folder}"
 
-            if frontmatter:
-                await self.obsidian.write_note_with_frontmatter(
-                    relative_path, content, frontmatter, commit_message=commit_msg
-                )
-            else:
-                await self.obsidian.write_note(relative_path, content, commit_message=commit_msg)
+            async with _get_vault_write_lock():
+                if frontmatter:
+                    await self.obsidian.write_note_with_frontmatter(
+                        relative_path, content, frontmatter, commit_message=commit_msg
+                    )
+                else:
+                    await self.obsidian.write_note(relative_path, content, commit_message=commit_msg)
 
             # Write-Through imediato no Qdrant
             if sync_vector_db:
@@ -115,12 +130,13 @@ class KnowledgeDomainService:
             block += f"\n{content.strip()}\n"
 
             commit_msg = f"Maeve: Registro de sessão diária ({today_date})"
-            await self.obsidian.append_note(
-                relative_path=relative_path,
-                content_to_append=block,
-                heading="## ⚡ Sessões & Insights Maeve",
-                commit_message=commit_msg,
-            )
+            async with _get_vault_write_lock():
+                await self.obsidian.append_note(
+                    relative_path=relative_path,
+                    content_to_append=block,
+                    heading="## ⚡ Sessões & Insights Maeve",
+                    commit_message=commit_msg,
+                )
 
             # Write-Through re-index no Qdrant
             try:

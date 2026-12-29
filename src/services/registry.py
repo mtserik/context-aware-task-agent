@@ -11,6 +11,8 @@ if TYPE_CHECKING:
     from src.services.telegram_bot import TelegramService
     from src.domain.session import SessionDomainService
     from src.domain.memory_evolution import MemoryEvolutionService
+    from src.domain.operatives import OperativeDomainService
+    from src.services.operative_worker import OperativeWorkerService
     from src.agent.engine import MaeveAgent
 
 logger = logging.getLogger("ServiceRegistry")
@@ -28,6 +30,8 @@ _culture_service: Optional["CultureService"] = None
 _book_domain_service: Optional["BookDomainService"] = None
 _session_service: Optional["SessionDomainService"] = None
 _memory_evolution_service: Optional["MemoryEvolutionService"] = None
+_operative_domain_service: Optional["OperativeDomainService"] = None
+_operative_worker_service: Optional["OperativeWorkerService"] = None
 _maeve_agent: Optional["MaeveAgent"] = None
 
 def get_obsidian_service() -> "ObsidianService":
@@ -114,6 +118,20 @@ def get_memory_evolution_service() -> "MemoryEvolutionService":
         _memory_evolution_service = MemoryEvolutionService()
     return _memory_evolution_service
 
+def get_operative_domain_service() -> "OperativeDomainService":
+    global _operative_domain_service
+    if _operative_domain_service is None:
+        from src.domain.operatives import OperativeDomainService
+        _operative_domain_service = OperativeDomainService()
+    return _operative_domain_service
+
+def get_operative_worker_service() -> "OperativeWorkerService":
+    global _operative_worker_service
+    if _operative_worker_service is None:
+        from src.services.operative_worker import OperativeWorkerService
+        _operative_worker_service = OperativeWorkerService()
+    return _operative_worker_service
+
 def get_maeve_agent() -> Optional["MaeveAgent"]:
     global _maeve_agent
     return _maeve_agent
@@ -124,8 +142,14 @@ def set_maeve_agent(agent: "MaeveAgent") -> None:
 
 async def shutdown_all_services() -> None:
     """Encerra todas as conexões ativas dos serviços de forma limpa."""
-    global _telegram_service, _database_service, _ticktick_service, _vector_db_service
+    global _telegram_service, _database_service, _ticktick_service, _vector_db_service, _operative_worker_service
     
+    if _operative_worker_service:
+        try:
+            await _operative_worker_service.shutdown()
+        except Exception as e:
+            logger.warning(f"Erro ao parar Operative worker: {e}")
+
     if _telegram_service:
         try:
             await _telegram_service.stop_bot()
