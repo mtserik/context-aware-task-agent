@@ -16,7 +16,7 @@ import numpy as np
 
 from desktop.config import DesktopConfig
 from desktop.events import OrbState, StageEventBus
-from desktop.silero_vad import SileroVADEngine
+from desktop.silero_vad import SileroVADConfig, SileroVADEngine
 
 logger = logging.getLogger("DesktopAudio")
 
@@ -229,7 +229,8 @@ class FullDuplexAudioPipeline:
 
     def _init_models(self) -> None:
         try:
-            self._vad = SileroVADEngine()
+            vad_cfg = SileroVADConfig.from_silence_ms(self.config.vad_silence_ms)
+            self._vad = SileroVADEngine(config=vad_cfg)
         except Exception as e:
             logger.error("Erro ao carregar Silero VAD v6: %s", e)
             self._vad = None
@@ -379,9 +380,9 @@ class FullDuplexAudioPipeline:
                                 for ev in events:
                                     if isinstance(ev, tuple) and ev[0] == "speech_end":
                                         audio_pcm = ev[1]
-                                        # Ignora cliques curtíssimos (<300ms) ou ruído longo demais (>15s)
+                                        # Ignora cliques curtíssimos (<300ms) ou ruído longo demais (>42s)
                                         dur_s = len(audio_pcm) / float(SAMPLE_RATE)
-                                        if 0.30 <= dur_s <= 15.0:
+                                        if 0.30 <= dur_s <= 42.0:
                                             self._dispatch_utterance(audio_pcm, require_wakeword=True)
                                 continue
 

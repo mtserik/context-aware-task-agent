@@ -39,7 +39,7 @@ class DesktopConfig:
     input_device: int | None = None
     voice_barge_in: bool = False
     barge_in_multiplier: float = 2.2
-    vad_silence_ms: int = 700
+    vad_silence_ms: int = 1400
     confirm_timeout: float = 12.0
     webcam_index: int = 0
 
@@ -78,7 +78,7 @@ class DesktopConfig:
             input_device=input_dev,
             voice_barge_in=os.getenv("MAEVE_VOICE_BARGE_IN", "false").strip().lower() == "true",
             barge_in_multiplier=float(os.getenv("MAEVE_BARGE_IN_MULTIPLIER", "2.2")),
-            vad_silence_ms=int(os.getenv("MAEVE_VAD_SILENCE_MS", "700")),
+            vad_silence_ms=int(os.getenv("MAEVE_VAD_SILENCE_MS", "1400")),
             confirm_timeout=float(os.getenv("MAEVE_CONFIRM_TIMEOUT", "12.0")),
             webcam_index=int(os.getenv("MAEVE_WEBCAM_INDEX", "0")),
         )

@@ -4,7 +4,9 @@ Silero Neural VAD v6 (ONNX) — Port da arquitetura do `Open-LLM-VTuber/vad/sile
 Usa o asset `silero_vad_v6.onnx` já embutido no `faster-whisper` (zero PyTorch extra).
 Opera em frames nativos de 512 amostras (32ms @ 16kHz) com:
 - Máquina de estados `IDLE -> ACTIVE -> INACTIVE -> IDLE`
-- Janela de suavização (`smoothing_window=5`)
+- Histerese (Schmitt Trigger): limiar mais rígido para iniciar fala e mais tolerante para manter
+- Endpointing adaptativo: janela ágil (~770ms) para wake word curta ('Maeve') e pausa natural
+  longa (~1.4s, configurável via `MAEVE_VAD_SILENCE_MS`) para frases completas sem cortes
 - `pre_buffer` circular de 20 frames (640ms) para nunca cortar a primeira sílaba da fala.
 """
 from collections import deque
@@ -34,16 +36,36 @@ class SileroVADConfig:
     context_size_samples: int = 64
     prob_threshold: float = 0.36
     db_threshold: float = 34.0
+    # Histerese (Schmitt Trigger): mantém fala ativa mesmo em sílabas finais mais baixas
+    sustain_prob_threshold: float = 0.25
+    sustain_db_threshold: float = 28.0
     required_hits: int = 2  # ~64ms para iniciar fala (captura wake word curta 'Maeve')
-    required_misses: int = 9  # ~288ms por estágio (~576ms total ACTIVE->INACTIVE->IDLE)
+    # Pausa curta para wake word / acks ('Maeve', 'Sim') -> ~768ms total (2 x 12 x 32ms)
+    short_required_misses: int = 12
+    # Limiar de frames ativos acima do qual a fala é tratada como frase completa (~0.83s)
+    long_speech_threshold_frames: int = 26
+    # Pausa natural para frases longas -> ~1408ms total (2 x 22 x 32ms)
+    required_misses: int = 22
     smoothing_window: int = 3
     pre_buffer_frames: int = 20  # 640ms de pré-áudio
     min_speech_frames: int = 4  # ~128ms após ataque (~250ms totais — não descarta 'Maeve' / 'Sim')
-    max_speech_frames: int = 560  # ~18s teto de segurança
+    max_speech_frames: int = 1250  # ~40s teto para frases longas sem corte
+
+    @classmethod
+    def from_silence_ms(cls, silence_ms: int) -> "SileroVADConfig":
+        """Calcula `required_misses` a partir do orçamento total de silêncio em ms."""
+        ms = max(650, min(4000, int(silence_ms)))
+        frame_ms = (cls.window_size_samples / float(cls.sample_rate)) * 1000.0  # 32ms
+        misses_per_stage = max(10, int(round((ms / 2.0) / frame_ms)))
+        short_misses = min(misses_per_stage, 12)
+        return cls(
+            required_misses=misses_per_stage,
+            short_required_misses=short_misses,
+        )
 
 
 class SileroVADStateMachine:
-    """Máquina de estados com suavização e pre-buffer circular inspirada no Open-LLM-VTuber."""
+    """Máquina de estados com histerese, endpointing adaptativo e pre-buffer circular."""
 
     def __init__(self, config: SileroVADConfig):
         self.config = config
@@ -61,6 +83,12 @@ class SileroVADStateMachine:
         int_chunk = chunk_float * 32767.0
         rms = float(np.sqrt(np.mean(np.square(int_chunk))))
         return float(20.0 * np.log10(rms + 1e-7)) if rms > 0 else -100.0
+
+    def _current_required_misses(self) -> int:
+        """Usa pausa mais curta para wake word/acks e pausa natural mais longa para frases completas."""
+        if self.active_frames >= self.config.long_speech_threshold_frames:
+            return self.config.required_misses
+        return self.config.short_required_misses
 
     def reset(self, keep_pre_buffer: bool = False) -> None:
         self.state = VADState.IDLE
@@ -81,12 +109,12 @@ class SileroVADStateMachine:
 
         smoothed_prob = float(np.mean(self.prob_window))
         smoothed_db = float(np.mean(self.db_window))
-        is_speech = (
-            smoothed_prob >= self.config.prob_threshold
-            and smoothed_db >= self.config.db_threshold
-        )
 
         if self.state == VADState.IDLE:
+            is_speech = (
+                smoothed_prob >= self.config.prob_threshold
+                and smoothed_db >= self.config.db_threshold
+            )
             self.pre_buffer.append(chunk_512.copy())
             if is_speech:
                 self.hit_count += 1
@@ -101,8 +129,13 @@ class SileroVADStateMachine:
                 self.hit_count = 0
             return events
 
-        # Em ACTIVE ou INACTIVE: acumula frames
+        # Em ACTIVE ou INACTIVE: aplica histerese mais suave e acumula frames
+        is_speech = (
+            smoothed_prob >= self.config.sustain_prob_threshold
+            and smoothed_db >= self.config.sustain_db_threshold
+        )
         self.frames.append(chunk_512.copy())
+        req_misses = self._current_required_misses()
 
         if self.state == VADState.ACTIVE:
             if is_speech:
@@ -110,7 +143,7 @@ class SileroVADStateMachine:
                 self.active_frames += 1
             else:
                 self.miss_count += 1
-                if self.miss_count >= self.config.required_misses:
+                if self.miss_count >= req_misses:
                     self.state = VADState.INACTIVE
                     self.miss_count = 0
                     self.hit_count = 0
@@ -125,7 +158,7 @@ class SileroVADStateMachine:
             else:
                 self.hit_count = 0
                 self.miss_count += 1
-                if self.miss_count >= self.config.required_misses:
+                if self.miss_count >= req_misses:
                     events.extend(self._flush_utterance())
                     return events
 
@@ -170,7 +203,11 @@ class SileroVADEngine:
         self._h = np.zeros((1, 1, 128), dtype=np.float32)
         self._c = np.zeros((1, 1, 128), dtype=np.float32)
         self._context = np.zeros((1, self.config.context_size_samples), dtype=np.float32)
-        logger.info("✅ Silero VAD v6 (ONNX) inicializado (512 samples / 32ms).")
+        logger.info(
+            "✅ Silero VAD v6 (ONNX) inicializado (512 samples / 32ms | pausa curta=%dms | pausa frase=%dms).",
+            self.config.short_required_misses * 2 * 32,
+            self.config.required_misses * 2 * 32,
+        )
 
     def reset(self) -> None:
         self._h.fill(0.0)

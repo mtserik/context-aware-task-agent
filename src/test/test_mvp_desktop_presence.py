@@ -639,6 +639,41 @@ class TestVoiceStreamingLatency(unittest.IsolatedAsyncioTestCase):
         finally:
             await bridge.stop()
 
+    def test_silero_vad_adaptive_pause_preserves_long_sentences(self):
+        import numpy as np
+        from desktop.silero_vad import SileroVADConfig, SileroVADStateMachine
+
+        cfg = SileroVADConfig.from_silence_ms(1400)
+        sm = SileroVADStateMachine(cfg)
+        loud = np.full(512, 0.08, dtype=np.float32)
+        silent = np.zeros(512, dtype=np.float32)
+
+        # 1. Fala longa (~1.2s = 38 frames ativos)
+        started = False
+        for _ in range(38):
+            evs = sm.process(0.85, loud)
+            if "speech_start" in evs:
+                started = True
+        self.assertTrue(started)
+
+        # 2. Pausa natural de ~800ms (25 frames de silêncio) no meio da frase: NÃO pode cortar!
+        flushed_mid = []
+        for _ in range(25):
+            flushed_mid.extend(sm.process(0.05, silent))
+        self.assertEqual(flushed_mid, [])
+
+        # 3. Retoma a fala (+10 frames)
+        for _ in range(10):
+            evs = sm.process(0.80, loud)
+            self.assertEqual(evs, [])
+
+        # 4. Silêncio final de ~1.6s (50 frames) DEVE encerrar e emitir speech_end
+        flushed_end = []
+        for _ in range(50):
+            flushed_end.extend(sm.process(0.02, silent))
+        self.assertEqual(len(flushed_end), 1)
+        self.assertEqual(flushed_end[0][0], "speech_end")
+
 
 if __name__ == "__main__":
     unittest.main()
