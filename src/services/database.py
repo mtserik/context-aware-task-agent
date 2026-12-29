@@ -238,48 +238,67 @@ class DatabaseService:
                 return await cur.fetchall()
 
     # --- Métodos de Preferências ---
+    def _get_memory_preferences(self) -> Dict[str, Dict[str, Any]]:
+        """Fallback em memória lazy para user_preferences (resiliente a __new__ e Supabase offline)."""
+        store = getattr(self, "_memory_preferences", None)
+        if store is None:
+            store = {}
+            self._memory_preferences = store
+        return store
+
     async def get_user_preference(self, user_id: str, key: str, default: Any = None):
-        """Busca uma preferência específica do usuário."""
-        pool = await self.get_pool()
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute("SELECT preferences FROM user_preferences WHERE user_id = %s", (user_id,))
-                res = await cur.fetchone()
-                if res and res[0]:
-                    prefs = res[0]
+        """Busca uma preferência específica do usuário (com fallback em memória)."""
+        try:
+            pool = await self.get_pool()
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute("SELECT preferences FROM user_preferences WHERE user_id = %s", (user_id,))
+                    res = await cur.fetchone()
+                    if res and res[0]:
+                        prefs = res[0]
+                        if isinstance(prefs, str):
+                            try:
+                                prefs = json.loads(prefs)
+                            except Exception:
+                                prefs = {}
+                        if isinstance(prefs, dict):
+                            self._get_memory_preferences()[user_id] = dict(prefs)
+                            return prefs.get(key, default)
+                    return self._get_memory_preferences().get(user_id, {}).get(key, default)
+        except Exception as e:
+            logger.debug("Fallback em memória em get_user_preference(%s, %s): %s", user_id, key, e)
+            return self._get_memory_preferences().get(user_id, {}).get(key, default)
+
+    async def update_user_preference(self, user_id: str, key: str, value: Any):
+        """Atualiza ou cria uma preferência para o usuário (espelhada em memória)."""
+        mem_prefs = self._get_memory_preferences().setdefault(user_id, {})
+        mem_prefs[key] = value
+        try:
+            pool = await self.get_pool()
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    # Busca preferências atuais
+                    await cur.execute("SELECT preferences FROM user_preferences WHERE user_id = %s", (user_id,))
+                    res = await cur.fetchone()
+                    
+                    prefs = res[0] if res and res[0] else {}
                     if isinstance(prefs, str):
                         try:
                             prefs = json.loads(prefs)
                         except Exception:
                             prefs = {}
-                    if isinstance(prefs, dict):
-                        return prefs.get(key, default)
-                return default
-
-    async def update_user_preference(self, user_id: str, key: str, value: Any):
-        """Atualiza ou cria uma preferência para o usuário."""
-        pool = await self.get_pool()
-        async with pool.connection() as conn:
-            async with conn.cursor() as cur:
-                # Busca preferências atuais
-                await cur.execute("SELECT preferences FROM user_preferences WHERE user_id = %s", (user_id,))
-                res = await cur.fetchone()
-                
-                prefs = res[0] if res and res[0] else {}
-                if isinstance(prefs, str):
-                    try:
-                        prefs = json.loads(prefs)
-                    except Exception:
+                    if not isinstance(prefs, dict):
                         prefs = {}
-                if not isinstance(prefs, dict):
-                    prefs = {}
-                prefs[key] = value
-                
-                await cur.execute(
-                    "INSERT INTO user_preferences (user_id, preferences) VALUES (%s, %s) "
-                    "ON CONFLICT (user_id) DO UPDATE SET preferences = EXCLUDED.preferences, updated_at = CURRENT_TIMESTAMP",
-                    (user_id, json.dumps(prefs))
-                )
+                    prefs[key] = value
+                    self._get_memory_preferences()[user_id] = dict(prefs)
+                    
+                    await cur.execute(
+                        "INSERT INTO user_preferences (user_id, preferences) VALUES (%s, %s) "
+                        "ON CONFLICT (user_id) DO UPDATE SET preferences = EXCLUDED.preferences, updated_at = CURRENT_TIMESTAMP",
+                        (user_id, json.dumps(prefs))
+                    )
+        except Exception as e:
+            logger.warning("Falha ao atualizar preferência %s.%s no Supabase: %s", user_id, key, e)
 
     # --- Métodos de Insights de Perfil e Comportamento (Sprint 2 + Mem0 Temporal) ---
     async def add_user_insight(
@@ -654,7 +673,8 @@ class DatabaseService:
         return bool(res.get("is_new_session", False))
 
     async def get_session_info(self, user_id: str, chat_id: str) -> Optional[Dict[str, Any]]:
-        """Retorna metadados da sessão conversacional atual."""
+        """Retorna metadados da sessão conversacional atual (com fallback em memória)."""
+        mem_key = f"{user_id}:{chat_id}"
         try:
             pool = await self.get_pool()
             async with pool.connection() as conn:
@@ -670,10 +690,18 @@ class DatabaseService:
                             "session_count": row[1],
                             "metadata": row[2] or {},
                         }
-            return None
         except Exception as e:
             logger.warning("Erro ao buscar session_info: %s", e)
-            return None
+
+        mem = self._get_memory_sessions().get(mem_key)
+        if mem:
+            last_dt = mem.get("last_interaction_at")
+            return {
+                "last_interaction_at": last_dt.isoformat() if hasattr(last_dt, "isoformat") else last_dt,
+                "session_count": mem.get("session_count", 1),
+                "metadata": {},
+            }
+        return None
 
     # --- Persistência de Jobs Assíncronos (Operatives — Fase 2) ---
 

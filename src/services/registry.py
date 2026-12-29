@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from src.domain.session import SessionDomainService
     from src.domain.memory_evolution import MemoryEvolutionService
     from src.domain.operatives import OperativeDomainService
+    from src.domain.heartbeat import HeartbeatDomainService
     from src.services.operative_worker import OperativeWorkerService
     from src.agent.engine import MaeveAgent
 
@@ -32,6 +33,7 @@ _session_service: Optional["SessionDomainService"] = None
 _memory_evolution_service: Optional["MemoryEvolutionService"] = None
 _operative_domain_service: Optional["OperativeDomainService"] = None
 _operative_worker_service: Optional["OperativeWorkerService"] = None
+_heartbeat_service: Optional["HeartbeatDomainService"] = None
 _maeve_agent: Optional["MaeveAgent"] = None
 
 def get_obsidian_service() -> "ObsidianService":
@@ -131,6 +133,13 @@ def get_operative_worker_service() -> "OperativeWorkerService":
         from src.services.operative_worker import OperativeWorkerService
         _operative_worker_service = OperativeWorkerService()
     return _operative_worker_service
+
+def get_heartbeat_service() -> "HeartbeatDomainService":
+    global _heartbeat_service
+    if _heartbeat_service is None:
+        from src.domain.heartbeat import HeartbeatDomainService
+        _heartbeat_service = HeartbeatDomainService()
+    return _heartbeat_service
 
 def get_maeve_agent() -> Optional["MaeveAgent"]:
     global _maeve_agent
