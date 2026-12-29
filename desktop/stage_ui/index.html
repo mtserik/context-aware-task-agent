@@ -14,12 +14,13 @@
   <div id="stage-root" class="state-offline">
     <!-- Card HUD Glassmorphism (expande à esquerda do avatar) -->
     <section id="hud-card" class="hud-card hidden" aria-live="polite">
-      <header class="hud-header pywebview-drag-region" data-tauri-drag-region>
+      <header class="hud-header pywebview-drag-region">
         <div class="hud-title-wrap">
           <span id="status-dot" class="status-dot"></span>
           <span id="hud-subtitle" class="hud-subtitle">Maeve</span>
         </div>
         <div class="hud-header-actions">
+          <button id="btn-expand-card" class="icon-btn" title="Expandir / reduzir card (modo leitura)">⤢</button>
           <button id="btn-pin" class="icon-btn" title="Fixar / soltar card">📌</button>
           <button id="btn-close-card" class="icon-btn" title="Fechar card">✕</button>
         </div>
@@ -47,7 +48,7 @@
       </form>
     </section>
 
-    <!-- Painel de configurações rápidas (popover acima do avatar) -->
+    <!-- Painel de configurações rápidas (popover lateral ao avatar) -->
     <aside id="settings-popover" class="settings-popover hidden">
       <div class="settings-title">Maeve Desktop</div>
       <label class="toggle-row">
@@ -62,6 +63,37 @@
         <input type="checkbox" id="chk-mute" />
         <span>Silenciar Wake Word "Maeve"</span>
       </label>
+      <label class="toggle-row">
+        <input type="checkbox" id="chk-auto-show" checked />
+        <span>Surgir ao chamar "Maeve"</span>
+      </label>
+
+      <div class="scale-row">
+        <div class="scale-header">
+          <span>Tamanho da janela</span>
+          <span id="scale-label" class="scale-value">100%</span>
+        </div>
+        <input type="range" id="rng-scale" min="75" max="140" step="5" value="100" />
+        <div class="scale-presets">
+          <button type="button" class="preset-btn" data-scale="0.80">P</button>
+          <button type="button" class="preset-btn" data-scale="1.00">M</button>
+          <button type="button" class="preset-btn" data-scale="1.20">G</button>
+          <button type="button" class="preset-btn" data-scale="1.35">GG</button>
+        </div>
+      </div>
+
+      <div class="side-row">
+        <div class="scale-header">
+          <span>Lado dos cards</span>
+          <span id="side-label" class="scale-value">Auto</span>
+        </div>
+        <div class="side-presets">
+          <button type="button" class="side-btn active" data-side="auto">Auto</button>
+          <button type="button" class="side-btn" data-side="left">◀ Esq</button>
+          <button type="button" class="side-btn" data-side="right">Dir ▶</button>
+        </div>
+      </div>
+
       <div class="select-row">
         <label for="sel-mic">Microfone</label>
         <select id="sel-mic"></select>
@@ -73,16 +105,19 @@
 
     <!-- Container do Avatar 2D (arrastável + clicável) -->
     <div id="avatar-dock" class="avatar-dock">
-      <div class="avatar-toolbar">
+      <div id="avatar-toolbar" class="avatar-toolbar">
         <button id="btn-mic" class="dock-btn" title="Falar / Interromper (Ctrl+Shift+M)">🎤</button>
         <button id="btn-stop" class="dock-btn" title="Parar fala">⏹</button>
         <button id="btn-screen" class="dock-btn" title="Olhar minha tela">📸</button>
         <button id="btn-webcam" class="dock-btn" title="Olhar webcam (1 frame)">📷</button>
         <button id="btn-settings" class="dock-btn" title="Configurações">⚙️</button>
+        <button id="btn-minimize" class="dock-btn" title="Ocultar para bandeja (surge ao dizer 'Maeve')">—</button>
       </div>
 
       <div id="avatar-frame" class="avatar-frame" title="Clique para falar ou interromper • Arraste pela barra superior">
-        <div class="drag-pill pywebview-drag-region" data-tauri-drag-region title="Arrastar Maeve"></div>
+        <div id="drag-bar" class="drag-bar pywebview-drag-region" title="Segure e arraste para mover a Maeve">
+          <div class="drag-pill"></div>
+        </div>
         <canvas id="avatar-canvas" width="260" height="290"></canvas>
         <div id="state-badge" class="state-badge">OFFLINE</div>
       </div>

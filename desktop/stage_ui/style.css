@@ -1,11 +1,12 @@
 :root {
-  --bg-card: rgba(9, 12, 18, 0.90);
-  --bg-header: rgba(18, 23, 34, 0.94);
+  --bg-card: rgba(9, 12, 18, 0.92);
+  --bg-header: rgba(18, 23, 34, 0.96);
   --border-subtle: rgba(148, 163, 184, 0.24);
   --text-main: #f1f5f9;
   --text-muted: #94a3b8;
   --accent: #38bdf8;
   --accent-glow: rgba(56, 189, 248, 0.35);
+  --ui-scale: 1;
 }
 
 * {
@@ -28,11 +29,16 @@ html, body {
   width: 100%;
   height: 100%;
   display: flex;
+  flex-direction: row;
   align-items: flex-end;
   justify-content: flex-end;
-  gap: 12px;
-  padding: 10px 12px 12px 10px;
+  gap: calc(12px * var(--ui-scale));
+  padding: calc(10px * var(--ui-scale)) calc(12px * var(--ui-scale)) calc(12px * var(--ui-scale)) calc(10px * var(--ui-scale));
   position: relative;
+}
+
+#stage-root.cards-right {
+  flex-direction: row-reverse;
 }
 
 /* Estados temáticos alinhados ao estilo noir + chromatic accent */
@@ -49,10 +55,11 @@ html, body {
   display: none !important;
 }
 
-/* ---- Card HUD Glassmorphism ---- */
+/* ---- Card HUD Glassmorphism (espaçoso + modo leitura expandido) ---- */
 .hud-card {
-  width: 390px;
-  max-height: 410px;
+  width: calc(476px * var(--ui-scale));
+  min-height: calc(168px * var(--ui-scale));
+  max-height: calc(486px * var(--ui-scale));
   display: flex;
   flex-direction: column;
   background: var(--bg-card);
@@ -64,14 +71,24 @@ html, body {
   transition: opacity 0.2s ease, transform 0.2s ease, border-color 0.25s ease;
 }
 
+.hud-card.large-mode {
+  width: calc(672px * var(--ui-scale));
+  min-height: calc(320px * var(--ui-scale));
+  max-height: calc(624px * var(--ui-scale));
+}
+
 .hud-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 12px;
+  padding: 9px 12px;
   background: var(--bg-header);
   border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-  cursor: move;
+  cursor: grab;
+}
+
+.hud-header:active {
+  cursor: grabbing;
 }
 
 .hud-title-wrap {
@@ -116,7 +133,7 @@ html, body {
 }
 
 .icon-btn:hover, .icon-btn.active {
-  background: rgba(148, 163, 184, 0.16);
+  background: rgba(148, 163, 184, 0.18);
   color: #fff;
 }
 
@@ -128,23 +145,23 @@ html, body {
 
 .hud-thumb-wrap img {
   max-width: 100%;
-  max-height: 118px;
+  max-height: 150px;
   border-radius: 8px;
   border: 1px solid rgba(148, 163, 184, 0.25);
 }
 
 .hud-body {
-  padding: 10px 14px;
+  padding: 12px 15px;
   overflow-y: auto;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: calc(13px * max(0.92, min(1.12, var(--ui-scale))));
+  line-height: 1.55;
   color: #e2e8f0;
   user-select: text;
   flex: 1;
 }
 
 .hud-body::-webkit-scrollbar {
-  width: 5px;
+  width: 6px;
 }
 
 .hud-body::-webkit-scrollbar-thumb {
@@ -162,6 +179,23 @@ html, body {
 
 .hud-body ul, .hud-body ol {
   margin: 6px 0 8px 18px;
+}
+
+.hud-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0;
+  font-size: 12px;
+}
+
+.hud-body th, .hud-body td {
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  padding: 5px 8px;
+  text-align: left;
+}
+
+.hud-body th {
+  background: rgba(30, 41, 59, 0.75);
 }
 
 .hud-body code {
@@ -282,21 +316,27 @@ html, body {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: calc(6px * var(--ui-scale));
   position: relative;
+  flex-shrink: 0;
 }
 
 .avatar-toolbar {
   display: flex;
-  gap: 5px;
-  padding: 5px 8px;
+  gap: 3px;
+  padding: 4px 7px;
   border-radius: 999px;
-  background: rgba(9, 12, 18, 0.84);
-  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(9, 12, 18, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.24);
   backdrop-filter: blur(10px);
-  opacity: 0.25;
-  transform: translateY(4px);
+  opacity: 0.45;
+  transform: translateY(2px);
   transition: opacity 0.2s ease, transform 0.2s ease;
+  cursor: grab;
+}
+
+.avatar-toolbar:active {
+  cursor: grabbing;
 }
 
 .avatar-dock:hover .avatar-toolbar {
@@ -308,9 +348,9 @@ html, body {
   background: transparent;
   border: none;
   color: #e2e8f0;
-  font-size: 14px;
-  width: 28px;
-  height: 28px;
+  font-size: calc(13px * max(0.88, min(1.15, var(--ui-scale))));
+  width: calc(27px * var(--ui-scale));
+  height: calc(27px * var(--ui-scale));
   border-radius: 50%;
   cursor: pointer;
   display: flex;
@@ -319,13 +359,13 @@ html, body {
 }
 
 .dock-btn:hover {
-  background: rgba(148, 163, 184, 0.22);
+  background: rgba(148, 163, 184, 0.24);
 }
 
 .avatar-frame {
-  width: 244px;
-  height: 274px;
-  border-radius: 18px;
+  width: calc(244px * var(--ui-scale));
+  height: calc(286px * var(--ui-scale));
+  border-radius: calc(18px * var(--ui-scale));
   position: relative;
   display: flex;
   align-items: flex-end;
@@ -338,22 +378,44 @@ html, body {
   transition: border-color 0.25s ease, box-shadow 0.25s ease;
 }
 
-.drag-pill {
+/* Zona superior generosa dedicada ao arraste (24px de altura) */
+.drag-bar {
   position: absolute;
-  top: 6px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 54px;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(24px * var(--ui-scale));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  z-index: 6;
+  background: linear-gradient(to bottom, rgba(15, 23, 42, 0.45), transparent);
+}
+
+.drag-bar:hover {
+  background: linear-gradient(to bottom, rgba(56, 189, 248, 0.22), transparent);
+}
+
+.drag-bar:active {
+  cursor: grabbing;
+}
+
+.drag-pill {
+  width: calc(64px * var(--ui-scale));
   height: 5px;
   border-radius: 999px;
-  background: rgba(226, 232, 240, 0.35);
-  cursor: move;
-  z-index: 4;
+  background: rgba(226, 232, 240, 0.48);
+  pointer-events: none;
+}
+
+.drag-bar:hover .drag-pill {
+  background: rgba(248, 250, 252, 0.85);
 }
 
 #avatar-canvas {
-  width: 244px;
-  height: 274px;
+  width: calc(244px * var(--ui-scale));
+  height: calc(274px * var(--ui-scale));
   display: block;
 }
 
@@ -378,10 +440,11 @@ html, body {
 /* ---- Popover de Configurações ---- */
 .settings-popover {
   position: absolute;
-  right: 268px;
+  right: calc(268px * var(--ui-scale));
+  left: auto;
   bottom: 12px;
-  width: 275px;
-  max-height: 435px;
+  width: 280px;
+  max-height: calc(495px * var(--ui-scale));
   overflow-y: auto;
   background: rgba(9, 12, 18, 0.96);
   border: 1px solid rgba(148, 163, 184, 0.28);
@@ -393,6 +456,11 @@ html, body {
   flex-direction: column;
   gap: 9px;
   font-size: 12px;
+}
+
+#stage-root.cards-right .settings-popover {
+  left: calc(268px * var(--ui-scale));
+  right: auto;
 }
 
 .settings-title {
@@ -409,6 +477,88 @@ html, body {
   gap: 8px;
   cursor: pointer;
   color: #cbd5e1;
+}
+
+.scale-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  color: #cbd5e1;
+}
+
+.scale-header {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.scale-value {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.scale-row input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.scale-presets {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.preset-btn {
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #cbd5e1;
+  border-radius: 6px;
+  padding: 4px 0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.preset-btn:hover, .preset-btn.active {
+  border-color: var(--accent);
+  color: #fff;
+  background: rgba(34, 211, 238, 0.18);
+}
+
+.side-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.side-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.side-btn {
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #cbd5e1;
+  border-radius: 6px;
+  padding: 4px 0;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.side-btn:hover, .side-btn.active {
+  border-color: var(--accent);
+  color: #fff;
+  background: rgba(34, 211, 238, 0.18);
 }
 
 .select-row {

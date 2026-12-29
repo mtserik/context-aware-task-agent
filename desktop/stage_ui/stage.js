@@ -1,10 +1,12 @@
 /**
- * Maeve Stage Visual 2D — Cliente WebView2 (pywebview hoje, 100% compatível com Tauri v2).
+ * Maeve Stage Visual 2D — Cliente WebView2 (Tauri v2 nativo / fallback pywebview).
  *
  * - Conecta via WebSocket loopback (`?ws=ws://127.0.0.1:<port>`).
  * - Renderiza avatar 2D multi-expressão com respiração, piscar natural,
  *   lip-sync em 3 níveis guiado pelo RMS da voz e aberração cromática noir reativa.
- * - Renderiza cards HUD com Markdown + LaTeX (KaTeX) e ações de confirmação.
+ * - Renderiza cards HUD espaçosos (com modo leitura expandido ⤢) + Markdown + LaTeX (KaTeX).
+ * - Suporta ocultar para a bandeja e surgir automaticamente ao acionar o wake word "Maeve".
+ * - Suporta redimensionamento proporcional persistido (75% a 140%) e arraste Win32 sem travas.
  */
 
 const STATE_LABELS = {
@@ -29,6 +31,14 @@ const STATE_ACCENTS = {
   error: "#f87171",
 };
 
+const WAKE_REVEAL_STATES = new Set([
+  "listening",
+  "vision_capture",
+  "thinking",
+  "speaking",
+  "confirm_pending",
+]);
+
 const appState = {
   state: "offline",
   rms: 0,
@@ -37,6 +47,11 @@ const appState = {
   subtitle: "Maeve",
   confirmId: null,
   pinned: false,
+  largeCard: false,
+  autoShowOnWake: localStorage.getItem("maeve_auto_show_wake") !== "false",
+  uiScale: 1.0,
+  cardSidePref: "auto",
+  resolvedSide: "left",
   mouseOverCard: false,
   hideTimer: null,
   ws: null,
@@ -60,8 +75,17 @@ const settingsPopover = document.getElementById("settings-popover");
 const chkHandsFree = document.getElementById("chk-hands-free");
 const chkBargeIn = document.getElementById("chk-barge-in");
 const chkMute = document.getElementById("chk-mute");
+const chkAutoShow = document.getElementById("chk-auto-show");
+const rngScale = document.getElementById("rng-scale");
+const scaleLabel = document.getElementById("scale-label");
+const sideLabel = document.getElementById("side-label");
 const selMic = document.getElementById("sel-mic");
 const btnPin = document.getElementById("btn-pin");
+const btnExpandCard = document.getElementById("btn-expand-card");
+
+if (chkAutoShow) {
+  chkAutoShow.checked = appState.autoShowOnWake;
+}
 
 // ---- Sprites 2D da Maeve ----
 const SPRITE_KEYS = ["neutral", "blink", "talk_mid", "talk_open", "thinking"];
@@ -74,6 +98,94 @@ function loadSprites() {
       sprites[key] = img;
     };
     img.src = `assets/maeve_${key}.png`;
+  }
+}
+
+// ---- Runtime Helper ----
+function isTauriRuntime() {
+  return Boolean(window.__TAURI__ && window.__TAURI__.core);
+}
+
+// ---- Escala / Redimensionamento ----
+function applyUiScaleVisual(scale) {
+  const s = Math.max(0.75, Math.min(1.4, Number(scale) || 1.0));
+  appState.uiScale = s;
+  document.documentElement.style.setProperty("--ui-scale", String(s));
+  const pct = Math.round(s * 100);
+  if (rngScale) rngScale.value = String(pct);
+  if (scaleLabel) scaleLabel.textContent = `${pct}%`;
+  document.querySelectorAll(".preset-btn").forEach((btn) => {
+    const target = Number(btn.dataset.scale || "1");
+    btn.classList.toggle("active", Math.abs(target - s) < 0.03);
+  });
+}
+
+function setUiScale(scale) {
+  const s = Math.max(0.75, Math.min(1.4, Number(scale) || 1.0));
+  applyUiScaleVisual(s);
+  if (isTauriRuntime()) {
+    window.__TAURI__.core.invoke("set_ui_scale", { scale: s }).catch(() => {});
+  }
+}
+
+function applyStageRootClasses() {
+  stageRoot.className = `state-${appState.state}${appState.resolvedSide === "right" ? " cards-right" : ""}`;
+}
+
+function applyCardSideVisual(pref, resolved) {
+  if (pref) appState.cardSidePref = pref;
+  if (resolved) appState.resolvedSide = resolved === "right" ? "right" : "left";
+  applyStageRootClasses();
+  const labels = { auto: "Auto", left: "Esquerda", right: "Direita" };
+  if (sideLabel) {
+    const resolvedTxt = appState.resolvedSide === "right" ? "Dir" : "Esq";
+    sideLabel.textContent =
+      appState.cardSidePref === "auto"
+        ? `Auto (${resolvedTxt})`
+        : labels[appState.cardSidePref] || "Auto";
+  }
+  document.querySelectorAll(".side-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.side === appState.cardSidePref);
+  });
+}
+
+async function setCardSide(sidePref) {
+  const pref = sidePref || "auto";
+  if (isTauriRuntime()) {
+    try {
+      const info = await window.__TAURI__.core.invoke("set_card_side", { side: pref });
+      if (info) {
+        applyCardSideVisual(info.card_side_pref, info.resolved_side);
+      }
+      return;
+    } catch {}
+  }
+  applyCardSideVisual(pref, pref === "right" ? "right" : "left");
+}
+
+async function restoreLayoutState() {
+  if (!isTauriRuntime()) return;
+  try {
+    const info = await window.__TAURI__.core.invoke("get_layout_state");
+    if (info) {
+      if (typeof info.scale === "number" && info.scale >= 0.75 && info.scale <= 1.4) {
+        applyUiScaleVisual(info.scale);
+      }
+      applyCardSideVisual(info.card_side_pref, info.resolved_side);
+    }
+  } catch {}
+}
+
+// ---- Exibir / Ocultar Janela (Auto-Show no Wake Word) ----
+function revealWindowIfNeeded() {
+  if (!appState.autoShowOnWake || !isTauriRuntime()) return;
+  window.__TAURI__.core.invoke("show_stage_window").catch(() => {});
+}
+
+function hideWindowToTray() {
+  if (isTauriRuntime()) {
+    settingsPopover.classList.add("hidden");
+    window.__TAURI__.core.invoke("hide_stage_window").catch(() => {});
   }
 }
 
@@ -156,10 +268,13 @@ function applyInit(msg) {
 function setVisualState(st) {
   const prev = appState.state;
   appState.state = st;
-  stageRoot.className = `state-${st}`;
+  applyStageRootClasses();
   stateBadge.textContent = STATE_LABELS[st] || st.toUpperCase();
   if (prev !== st && st !== "speaking") {
     appState.targetRms = 0;
+  }
+  if (WAKE_REVEAL_STATES.has(st)) {
+    revealWindowIfNeeded();
   }
 }
 
@@ -170,24 +285,51 @@ function clearHideTimer() {
   }
 }
 
-function isTauriRuntime() {
-  return Boolean(window.__TAURI__ && window.__TAURI__.core);
+function shouldAutoLargeCard(text) {
+  const raw = String(text || "");
+  if (raw.length >= 420) return true;
+  if (raw.includes("```") || raw.includes("$$")) return true;
+  if (/\|.+\|\s*\n\s*\|[\s:-]+\|/.test(raw)) return true;
+  return false;
+}
+
+function setLargeCardMode(enabled) {
+  appState.largeCard = Boolean(enabled);
+  hudCard.classList.toggle("large-mode", appState.largeCard);
+  if (btnExpandCard) {
+    btnExpandCard.classList.toggle("active", appState.largeCard);
+    btnExpandCard.textContent = appState.largeCard ? "⤡" : "⤢";
+  }
+  syncWindowExpansion();
 }
 
 function syncWindowExpansion() {
-  const expanded =
-    !hudCard.classList.contains("hidden") ||
-    !settingsPopover.classList.contains("hidden");
+  const cardOpen = !hudCard.classList.contains("hidden");
+  const settingsOpen = !settingsPopover.classList.contains("hidden");
+  let mode = "compact";
+  if (cardOpen) {
+    mode = appState.largeCard ? "large" : "expanded";
+  } else if (settingsOpen) {
+    mode = "expanded";
+  }
+
   try {
     if (isTauriRuntime()) {
-      window.__TAURI__.core.invoke("set_expanded", { expanded }).catch(() => {});
+      window.__TAURI__.core
+        .invoke("set_window_mode", { mode })
+        .then((resolved) => {
+          if (typeof resolved === "string") {
+            applyCardSideVisual(appState.cardSidePref, resolved);
+          }
+        })
+        .catch(() => {});
     } else {
-      window.pywebview?.api?.set_expanded(expanded);
+      window.pywebview?.api?.set_expanded(mode !== "compact");
     }
   } catch {}
 }
 
-function scheduleAutoHide(ms = 24000) {
+function scheduleAutoHide(ms = 26000) {
   clearHideTimer();
   if (appState.pinned || appState.confirmId) return;
   appState.hideTimer = setTimeout(() => {
@@ -197,6 +339,12 @@ function scheduleAutoHide(ms = 24000) {
     }
     if (appState.state === "idle") {
       hudCard.classList.add("hidden");
+      appState.largeCard = false;
+      hudCard.classList.remove("large-mode");
+      if (btnExpandCard) {
+        btnExpandCard.classList.remove("active");
+        btnExpandCard.textContent = "⤢";
+      }
       syncWindowExpansion();
     }
   }, ms);
@@ -214,7 +362,6 @@ function renderRichMarkdown(text) {
     hudBody.textContent = raw;
   }
 
-  // Renderiza fórmulas LaTeX ($inline$ e $$bloco$$) via KaTeX
   if (window.renderMathInElement) {
     try {
       window.renderMathInElement(hudBody, {
@@ -229,7 +376,6 @@ function renderRichMarkdown(text) {
     } catch {}
   }
 
-  // Botão "Copiar" em blocos de código
   hudBody.querySelectorAll("pre").forEach((pre) => {
     const btn = document.createElement("button");
     btn.className = "copy-code-btn";
@@ -253,6 +399,17 @@ function showCard(subtitle, text, autoHideMs = 0) {
   appState.text = text || "";
   renderRichMarkdown(appState.text);
   hudCard.classList.remove("hidden");
+
+  // Expande automaticamente para o card grande em respostas ricas (código, tabela, LaTeX ou texto longo)
+  if (!appState.largeCard && shouldAutoLargeCard(appState.text)) {
+    appState.largeCard = true;
+    hudCard.classList.add("large-mode");
+    if (btnExpandCard) {
+      btnExpandCard.classList.add("active");
+      btnExpandCard.textContent = "⤡";
+    }
+  }
+
   syncWindowExpansion();
   if (autoHideMs > 0) scheduleAutoHide(autoHideMs);
 }
@@ -272,21 +429,23 @@ function applyStageEvent(ev) {
     hudThumb.src = ev.vision_thumbnail_b64;
     hudThumbWrap.classList.remove("hidden");
     hudCard.classList.remove("hidden");
+    syncWindowExpansion();
   }
   if (ev.confirm_id) {
     appState.confirmId = ev.confirm_id;
     confirmBar.classList.remove("hidden");
+    revealWindowIfNeeded();
     showCard("Confirmação necessária", ev.confirm_prompt || "Confirmar ação?", 0);
     return;
   }
   if (ev.text !== undefined) {
-    const hide = appState.state === "idle" || appState.state === "error" ? 24000 : 0;
+    const hide = appState.state === "idle" || appState.state === "error" ? 26000 : 0;
     showCard(ev.subtitle || "Maeve", ev.text, hide);
   } else if (ev.subtitle !== undefined) {
     if (appState.state === "idle") {
       if (appState.text && !appState.confirmId) {
         hudSubtitle.textContent = ev.subtitle;
-        scheduleAutoHide(24000);
+        scheduleAutoHide(26000);
       } else if (!appState.confirmId && !appState.pinned) {
         hudCard.classList.add("hidden");
         syncWindowExpansion();
@@ -304,13 +463,11 @@ function pickActiveSprite(now) {
   const neutral = sprites.neutral;
   if (!neutral) return null;
 
-  // Lip-sync 3 níveis quando falando
   if (appState.state === "speaking") {
     if (appState.rms > 0.26 && sprites.talk_open) return sprites.talk_open;
     if (appState.rms > 0.08 && sprites.talk_mid) return sprites.talk_mid;
   }
 
-  // Piscar natural (a cada 3.2s - 6.4s por ~130ms)
   if (now >= appState.nextBlinkAt) {
     appState.blinkUntil = now + 135;
     appState.nextBlinkAt = now + 3000 + Math.random() * 3400;
@@ -330,12 +487,10 @@ function drawAvatarLoop(now) {
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
 
-  // Suavização de RMS
   appState.rms = appState.rms * 0.62 + appState.targetRms * 0.38;
   const t = now * 0.001;
   const accent = STATE_ACCENTS[appState.state] || "#2dd4bf";
 
-  // 1. Visualizador circular sutil atrás da personagem (referência ao wallpaper)
   const cx = w / 2;
   const cy = h * 0.56;
   const baseRadius = 92 + Math.sin(t * 1.8) * 2.5 + appState.rms * 14;
@@ -358,7 +513,6 @@ function drawAvatarLoop(now) {
   }
   ctx.restore();
 
-  // 2. Renderização da Sprite 2D com respiração, balanço sutil e aberração cromática reativa
   const img = pickActiveSprite(now);
   if (img) {
     const breathY = Math.sin(t * 2.1) * 2.4;
@@ -369,7 +523,6 @@ function drawAvatarLoop(now) {
     const dx = (w - drawSize) / 2;
     const dy = h - drawSize + 10 + breathY;
 
-    // Aberração cromática noir (ciano/vermelho) reativa à voz
     const chromaShift =
       appState.state === "speaking"
         ? Math.min(5.0, appState.rms * 9.0)
@@ -393,7 +546,6 @@ function drawAvatarLoop(now) {
     ctx.drawImage(img, dx, dy, drawSize, drawSize);
     ctx.restore();
   } else {
-    // Fallback elegante enquanto assets carregam
     ctx.save();
     ctx.fillStyle = accent;
     ctx.globalAlpha = 0.8;
@@ -403,7 +555,6 @@ function drawAvatarLoop(now) {
     ctx.restore();
   }
 
-  // 3. Barrinhas sutis de áudio na base quando falando ou ouvindo
   if (appState.state === "speaking" || appState.state === "listening") {
     const bars = 13;
     const barW = 3;
@@ -426,7 +577,7 @@ function drawAvatarLoop(now) {
   requestAnimationFrame(drawAvatarLoop);
 }
 
-// ---- Arrastar Janela (Avatar inteiro ou cabeçalho do card) + Clique para Falar ----
+// ---- Arraste Unificado Win32 (zero conflito com data-tauri-drag-region) ----
 const dragState = {
   active: false,
   moved: false,
@@ -437,13 +588,41 @@ const dragState = {
   clickTriggersOrb: false,
 };
 
-async function beginWindowDrag(e, clickTriggersOrb = false) {
+function startNativeTauriDrag() {
+  dragState.active = false;
+  dragState.moved = false;
+  try {
+    const win = window.__TAURI__.window.getCurrentWindow();
+    const p = win.startDragging();
+    if (p && typeof p.then === "function") {
+      p.then(() => {
+        window.__TAURI__.core
+          .invoke("save_position")
+          .then((info) => {
+            if (info && info.resolved_side) {
+              applyCardSideVisual(info.card_side_pref, info.resolved_side);
+            }
+          })
+          .catch(() => {});
+      }).catch(() => {});
+    }
+  } catch {}
+}
+
+async function beginWindowDrag(e, clickTriggersOrb = false, immediate = false) {
   if (e.button !== 0) return;
+  if (immediate && isTauriRuntime()) {
+    e.preventDefault();
+    startNativeTauriDrag();
+    return;
+  }
+
   dragState.active = true;
   dragState.moved = false;
   dragState.startScreenX = e.screenX;
   dragState.startScreenY = e.screenY;
   dragState.clickTriggersOrb = clickTriggersOrb;
+
   if (!isTauriRuntime()) {
     try {
       const pos = await window.pywebview?.api?.get_position();
@@ -462,13 +641,7 @@ window.addEventListener("mousemove", (e) => {
   if (!dragState.moved && Math.hypot(dx, dy) > 5) {
     dragState.moved = true;
     if (isTauriRuntime()) {
-      // Arraste nativo Win32 (144Hz, multi-monitor DPI-aware) via Tauri v2
-      dragState.active = false;
-      try {
-        window.__TAURI__.window.getCurrentWindow().startDragging().then(() => {
-          window.__TAURI__.core.invoke("save_position").catch(() => {});
-        }).catch(() => {});
-      } catch {}
+      startNativeTauriDrag();
       return;
     }
   }
@@ -501,20 +674,45 @@ window.addEventListener("mouseup", () => {
   }
 });
 
-// ---- Interações da UI ----
-document.getElementById("avatar-frame").addEventListener("mousedown", (e) => {
-  beginWindowDrag(e, true);
+// Garante que o estado de drag NUNCA fique preso se a janela perder foco durante arraste Win32
+window.addEventListener("blur", () => {
+  if (dragState.active) {
+    dragState.active = false;
+    dragState.moved = false;
+  }
 });
 
+// ---- Interações da UI ----
+// 1. Barra superior do avatar: arraste imediato 100% dedicado
+document.getElementById("drag-bar").addEventListener("mousedown", (e) => {
+  e.stopPropagation();
+  beginWindowDrag(e, false, true);
+});
+
+// 2. Fundo da toolbar (fora dos botões): também arrasta imediatamente
+document.getElementById("avatar-toolbar").addEventListener("mousedown", (e) => {
+  if (e.target.closest("button")) return;
+  e.stopPropagation();
+  beginWindowDrag(e, false, true);
+});
+
+// 3. Corpo do avatar: clique fala/interrompe; arrastar (>5px) move a janela
+document.getElementById("avatar-frame").addEventListener("mousedown", (e) => {
+  if (e.target.closest("#drag-bar")) return;
+  beginWindowDrag(e, true, false);
+});
+
+// 4. Cabeçalho do card HUD: arraste imediato fora dos botões
 document.querySelector(".hud-header").addEventListener("mousedown", (e) => {
   if (e.target.closest("button")) return;
-  beginWindowDrag(e, false);
+  beginWindowDrag(e, false, true);
 });
 
 document.getElementById("btn-mic").addEventListener("click", () => sendAction({ type: "orb_click" }));
 document.getElementById("btn-stop").addEventListener("click", () => sendAction({ type: "interrupt" }));
 document.getElementById("btn-screen").addEventListener("click", () => sendAction({ type: "capture_screen" }));
 document.getElementById("btn-webcam").addEventListener("click", () => sendAction({ type: "capture_webcam" }));
+document.getElementById("btn-minimize").addEventListener("click", () => hideWindowToTray());
 
 document.getElementById("btn-settings").addEventListener("click", (e) => {
   e.stopPropagation();
@@ -532,6 +730,34 @@ document.addEventListener("click", (e) => {
 chkHandsFree.addEventListener("change", () => sendAction({ type: "toggle_hands_free" }));
 chkBargeIn.addEventListener("change", () => sendAction({ type: "toggle_voice_barge_in" }));
 chkMute.addEventListener("change", () => sendAction({ type: "toggle_mute" }));
+
+if (chkAutoShow) {
+  chkAutoShow.addEventListener("change", () => {
+    appState.autoShowOnWake = chkAutoShow.checked;
+    localStorage.setItem("maeve_auto_show_wake", String(appState.autoShowOnWake));
+  });
+}
+
+if (rngScale) {
+  rngScale.addEventListener("input", () => {
+    const val = Number(rngScale.value) / 100;
+    setUiScale(val);
+  });
+}
+
+document.querySelectorAll(".preset-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const val = Number(btn.dataset.scale || "1");
+    setUiScale(val);
+  });
+});
+
+document.querySelectorAll(".side-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    setCardSide(btn.dataset.side || "auto");
+  });
+});
+
 selMic.addEventListener("change", () => {
   const v = selMic.value === "__default__" ? null : Number(selMic.value);
   sendAction({ type: "select_input_device", device_id: v });
@@ -548,6 +774,12 @@ document.getElementById("btn-quit").addEventListener("click", () => {
   } catch {}
 });
 
+if (btnExpandCard) {
+  btnExpandCard.addEventListener("click", () => {
+    setLargeCardMode(!appState.largeCard);
+  });
+}
+
 btnPin.addEventListener("click", () => {
   appState.pinned = !appState.pinned;
   btnPin.classList.toggle("active", appState.pinned);
@@ -557,7 +789,13 @@ btnPin.addEventListener("click", () => {
 document.getElementById("btn-close-card").addEventListener("click", () => {
   if (!appState.confirmId) {
     appState.pinned = false;
+    appState.largeCard = false;
     btnPin.classList.remove("active");
+    hudCard.classList.remove("large-mode");
+    if (btnExpandCard) {
+      btnExpandCard.classList.remove("active");
+      btnExpandCard.textContent = "⤢";
+    }
     hudCard.classList.add("hidden");
     syncWindowExpansion();
   }
@@ -591,8 +829,9 @@ document.getElementById("quick-input-form").addEventListener("submit", (e) => {
   sendAction({ type: "submit_text", text: txt });
 });
 
-// Boot imediato (antes de qualquer listener opcional do Tauri)
+// Boot imediato
 loadSprites();
+restoreLayoutState();
 connectBridge();
 requestAnimationFrame(drawAvatarLoop);
 
