@@ -88,11 +88,17 @@ async def log_daily_journal(thoughts: str, mood: str = "Produtivo", energy: int 
     return f"Erro ao salvar diário: {res.get('error')}"
 
 @tool
-async def log_user_insight(category: str, insight: str, source: str = "chat"):
-    """Registra um aprendizado de perfil comportamental/operacional sobre o Erik no Supabase e no Obsidian."""
+async def log_user_insight(category: str, insight: str, source: str = "chat", project_slug: str = None):
+    """Registra um aprendizado de perfil comportamental/operacional ou contexto de projeto sobre o Erik com reconciliação temporal Mem0 no Supabase, Qdrant e Obsidian."""
     profile_svc = get_profile_service()
-    res = await profile_svc.add_insight(category=category, insight=insight, source=source)
-    return f"Insight de perfil registrado em '{res.get('category')}': {res.get('insight')}"
+    res = await profile_svc.add_insight(
+        category=category,
+        insight=insight,
+        source=source,
+        project_slug=project_slug,
+    )
+    action = res.get("action", "ADD")
+    return f"Insight de perfil processado em '{res.get('category')}' [ação: {action}]: {res.get('insight')}"
 
 @tool
 async def append_obsidian_session_note(title: str, summary: str, category: str = "projeto", tags: str = ""):

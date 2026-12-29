@@ -45,10 +45,36 @@ class ObsidianService:
         self.ssh_key_source = "/root/.ssh/id_ed25519"
         self.ssh_key_dest = os.path.join(tempfile.gettempdir(), "id_ed25519_container")
         self.templates_folder = ".maeve/templates"
+        self._git_lock = asyncio.Lock()
         
         self._setup_ssh()
         self._cleanup_git_locks()
         self._setup_git_user()
+
+    def _get_git_lock(self) -> asyncio.Lock:
+        """Retorna o lock assíncrono do Git (lazy para resiliência com instâncias via __new__)."""
+        lock = getattr(self, "_git_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._git_lock = lock
+        return lock
+
+    async def _stage_all_markdown(self) -> None:
+        """
+        Adiciona alterações respeitando sparse-checkout (evita erro exit status 1 em 'git add .').
+        Mantém 'add' como args[0] para compatibilidade com testes de resiliência.
+        """
+        try:
+            await self._run_git(["add", "--sparse", "."])
+            return
+        except Exception as sparse_err:
+            print(f"Aviso em 'git add --sparse .': {sparse_err}. Tentando fallback para arquivos .md...")
+        try:
+            await self._run_git(["add", "-A", "--", "*.md"])
+            return
+        except Exception as md_err:
+            print(f"Aviso em 'git add -A -- *.md': {md_err}. Tentando fallback 'git add .'...")
+        await self._run_git(["add", "."])
 
     def _cleanup_git_locks(self):
         """
@@ -276,6 +302,10 @@ class ObsidianService:
         - Sparse Checkout para excluir anexos e imagens pesadas (695 MB).
         Mantém o repositório em torno de ~10 MB de disco no Railway, eliminando erros de falta de espaço.
         """
+        async with self._get_git_lock():
+            await self._sync_unlocked()
+
+    async def _sync_unlocked(self):
         git_dir = os.path.join(self.vault_path, ".git")
         os.makedirs(self.vault_path, exist_ok=True)
 
@@ -379,6 +409,10 @@ class ObsidianService:
         Faz o commit e push das alterações locais, garantindo sincronia com o remoto.
         Compatível com shallow clone (--depth 1) e com recuperação atômica contra erro 128.
         """
+        async with self._get_git_lock():
+            await self._push_unlocked(message=message)
+
+    async def _push_unlocked(self, message: str = "Maeve Auto-update"):
         if not os.path.exists(os.path.join(self.vault_path, ".git")):
             print(f"Aviso: Vault em '{self.vault_path}' não é um repositório Git. Pulando push Git.")
             return
@@ -388,7 +422,7 @@ class ObsidianService:
             branch = await self._ensure_branch()
             self._setup_git_user()
 
-            await self._run_git(["add", "."])
+            await self._stage_all_markdown()
             status = await self._run_git(["status", "--porcelain"])
 
             should_push = False
@@ -452,7 +486,7 @@ class ObsidianService:
                                 with open(full_file_path, "w", encoding="utf-8") as wf:
                                     wf.write(file_text)
 
-                            await self._run_git(["add", "."])
+                            await self._stage_all_markdown()
                             re_status = await self._run_git(["status", "--porcelain"])
                             if re_status.strip():
                                 await self._run_git(["commit", "-m", message])

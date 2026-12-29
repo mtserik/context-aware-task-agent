@@ -164,9 +164,38 @@ class TelegramService:
         # O agente será injetado ou acessado via main para evitar dupla inicialização de recursos pesados
         self.maeve = None 
         self.openai_client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+        self._bg_tasks = set()
         
         if not self.token:
             logging.error("TELEGRAM_BOT_TOKEN não encontrado no ambiente.")
+
+    def _schedule_previous_session_extraction(
+        self,
+        user_id: str,
+        chat_id: str,
+        session_meta: dict,
+    ) -> None:
+        """Agenda em background a extração Mem0 da sessão encerrada sem atrasar o turno atual."""
+        prev_count = session_meta.get("previous_session_count")
+        should_extract = session_meta.get("should_extract_previous", False)
+        if not prev_count or not should_extract:
+            return
+
+        async def _run_extraction():
+            try:
+                from src.services.registry import get_memory_evolution_service
+                evo = get_memory_evolution_service()
+                await evo.process_closed_session(user_id, chat_id, int(prev_count))
+            except Exception as err:
+                logging.warning(
+                    f"Aviso ao extrair memória Mem0 da sessão anterior {user_id}-s{prev_count}: {err}"
+                )
+
+        if not hasattr(self, "_bg_tasks"):
+            self._bg_tasks = set()
+        task = asyncio.create_task(_run_extraction())
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
 
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handler para o comando /start."""
@@ -206,6 +235,7 @@ class TelegramService:
 
         session_meta = await db_service.start_new_session(user_id, chat_id)
         session_service.invalidate_cache(user_id)
+        self._schedule_previous_session_extraction(user_id, chat_id, session_meta)
         logging.info(
             f"✨ [Telegram Bot]: Nova sessão manual iniciada para usuário {user_id} -> {session_meta['thread_id']}"
         )
@@ -359,6 +389,7 @@ class TelegramService:
                         f"✨ [Telegram Bot]: Nova sessão detectada para usuário {user_id} -> {thread_id}. Recarregando contexto operacional..."
                     )
                     session_service.invalidate_cache(user_id)
+                    self._schedule_previous_session_extraction(user_id, chat_id, session_meta)
                 session_context = await session_service.get_living_session_context(user_id=user_id)
             except Exception as session_err:
                 logging.warning(f"Erro ao verificar/construir contexto de sessão: {session_err}")

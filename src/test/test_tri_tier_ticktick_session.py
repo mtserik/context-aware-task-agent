@@ -197,7 +197,7 @@ class TestSessionBoundaryDetection(unittest.IsolatedAsyncioTestCase):
         mock_cur = AsyncMock()
 
         now_utc = datetime.now(timezone.utc)
-        last_interaction = now_utc - timedelta(minutes=30)
+        last_interaction = now_utc - timedelta(seconds=10)
         mock_cur.fetchone = AsyncMock(return_value=(last_interaction, 3))
         mock_cur.execute = AsyncMock()
 

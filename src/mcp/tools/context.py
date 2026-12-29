@@ -33,7 +33,8 @@ def register_context_tools(mcp: FastMCP) -> None:
         ),
     )
     async def get_personal_context(
-        topic: Annotated[Optional[str], "Tópico, projeto ou área para pré-carregamento de contexto do Obsidian/Qdrant"] = None
+        topic: Annotated[Optional[str], "Tópico, projeto ou área para pré-carregamento de contexto do Obsidian/Qdrant"] = None,
+        project_slug: Annotated[Optional[str], "Slug opcional de projeto para destacar fatos ativos desse projeto (ex: 'maeve', 'pm001', 'ifood')"] = None,
     ) -> str:
         """Agrega contexto temporal, operacional e comportamental do Erik com prefetch semântico."""
         try:
@@ -56,7 +57,7 @@ def register_context_tools(mcp: FastMCP) -> None:
             profile_block = ""
             try:
                 profile_svc = get_profile_service()
-                profile_block = await profile_svc.get_active_profile_summary()
+                profile_block = await profile_svc.get_active_profile_summary(project_slug=project_slug)
             except Exception as p_err:
                 logger.warning("Aviso ao buscar perfil pessoal: %s", p_err)
 
@@ -166,16 +167,22 @@ def register_context_tools(mcp: FastMCP) -> None:
         category: Annotated[str, "Categoria do insight: 'foco_atual', 'estilo_cognitivo', 'carreira_stack', 'preferencia_pessoal', 'cultura_gostos', 'ritmo_energia'"],
         insight: Annotated[str, "Descrição clara e concisa do padrão, preferência ou aprendizado observado"],
         source: Annotated[str, "Origem da observação (ex: 'diario_noturno', 'chat', 'feedback_mestrado')"] = "chat",
+        project_slug: Annotated[Optional[str], "Slug opcional do projeto relacionado (ex: 'maeve', 'pm001', 'ifood')"] = None,
     ) -> str:
-        """Registra insight no perfil vivo do Erik."""
+        """Registra insight no perfil vivo do Erik com reconciliação temporal Mem0."""
         try:
             profile_svc = get_profile_service()
             result = await profile_svc.add_insight(
                 category=category,
                 insight=insight,
-                source=source
+                source=source,
+                project_slug=project_slug,
             )
-            return f"✅ Insight registrado em '{result.get('category')}': {result.get('insight')}"
+            action = result.get("action", "ADD")
+            superseded_id = result.get("superseded_id")
+            suffix = f" [ação: {action}, substituiu: {superseded_id}]" if superseded_id else f" [ação: {action}]"
+            proj_info = f" (projeto: {result.get('project_slug')})" if result.get("project_slug") else ""
+            return f"✅ Insight processado em '{result.get('category')}'{proj_info}{suffix}: {result.get('insight')}"
         except Exception as e:
             logger.error("Erro em log_user_insight: %s", e)
             return f"Erro ao registrar insight: {str(e)}"

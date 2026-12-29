@@ -121,7 +121,7 @@ class DatabaseService:
                     )
                 """)
 
-                # Tabela de Insights de Perfil e Comportamento (Sprint 2)
+                # Tabela de Insights de Perfil e Comportamento (Sprint 2 + Mem0 Temporal)
                 await cur.execute("""
                     CREATE TABLE IF NOT EXISTS user_insights (
                         id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -129,20 +129,39 @@ class DatabaseService:
                         category TEXT NOT NULL,
                         insight TEXT NOT NULL,
                         source TEXT NOT NULL,
+                        status TEXT DEFAULT 'active',
+                        project_slug TEXT,
+                        valid_from TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+                        valid_until TIMESTAMP WITH TIME ZONE,
+                        superseded_by UUID,
+                        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
                         created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
-                # Tabela de Sessões de Chat (Detecção de Nova Conversa)
+                # Migração idempotente para bases existentes em produção
+                await cur.execute("ALTER TABLE user_insights ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'active'")
+                await cur.execute("ALTER TABLE user_insights ADD COLUMN IF NOT EXISTS project_slug TEXT")
+                await cur.execute("ALTER TABLE user_insights ADD COLUMN IF NOT EXISTS valid_from TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP")
+                await cur.execute("ALTER TABLE user_insights ADD COLUMN IF NOT EXISTS valid_until TIMESTAMP WITH TIME ZONE")
+                await cur.execute("ALTER TABLE user_insights ADD COLUMN IF NOT EXISTS superseded_by UUID")
+                await cur.execute("ALTER TABLE user_insights ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP")
+                await cur.execute("UPDATE user_insights SET status = 'active' WHERE status IS NULL")
+                await cur.execute("CREATE INDEX IF NOT EXISTS idx_user_insights_status ON user_insights(user_id, status)")
+                await cur.execute("CREATE INDEX IF NOT EXISTS idx_user_insights_project ON user_insights(user_id, project_slug)")
+
+                # Tabela de Sessões de Chat (Detecção de Nova Conversa + Mem0 pós-sessão)
                 await cur.execute("""
                     CREATE TABLE IF NOT EXISTS chat_sessions (
                         user_id TEXT NOT NULL,
                         chat_id TEXT NOT NULL,
                         last_interaction_at TIMESTAMP WITH TIME ZONE NOT NULL,
                         session_count INT DEFAULT 1,
+                        last_extracted_session INT DEFAULT 0,
                         metadata JSONB DEFAULT '{}'::jsonb,
                         PRIMARY KEY (user_id, chat_id)
                     )
                 """)
+                await cur.execute("ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS last_extracted_session INT DEFAULT 0")
 
                 logger.info("Tabelas customizadas verificadas/criadas no Supabase.")
 
@@ -241,47 +260,111 @@ class DatabaseService:
                     (user_id, json.dumps(prefs))
                 )
 
-    # --- Métodos de Insights de Perfil e Comportamento (Sprint 2) ---
-    async def add_user_insight(self, user_id: str, category: str, insight: str, source: str = "chat") -> str:
-        """Adiciona um novo insight de perfil comportamental ou operacional do Erik."""
+    # --- Métodos de Insights de Perfil e Comportamento (Sprint 2 + Mem0 Temporal) ---
+    async def add_user_insight(
+        self,
+        user_id: str,
+        category: str,
+        insight: str,
+        source: str = "chat",
+        project_slug: Optional[str] = None,
+        status: str = "active",
+    ) -> str:
+        """Adiciona um novo insight temporal de perfil ou projeto do Erik."""
         pool = await self.get_pool()
         async with pool.connection() as conn:
             async with conn.cursor() as cur:
                 await cur.execute(
-                    "INSERT INTO user_insights (user_id, category, insight, source) VALUES (%s, %s, %s, %s) RETURNING id",
-                    (user_id, category, insight, source)
+                    "INSERT INTO user_insights (user_id, category, insight, source, project_slug, status, valid_from, updated_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) RETURNING id",
+                    (user_id, category, insight, source, project_slug, status)
                 )
                 res = await cur.fetchone()
                 return str(res[0])
 
-    async def get_user_insights(self, user_id: str, limit: int = 15, category: Optional[str] = None) -> list:
-        """Recupera os insights mais recentes do perfil do Erik."""
+    async def get_user_insights(
+        self,
+        user_id: str,
+        limit: int = 15,
+        category: Optional[str] = None,
+        project_slug: Optional[str] = None,
+        active_only: bool = True,
+    ) -> list:
+        """Recupera os insights mais recentes do perfil do Erik (filtrando apenas ativos por padrão)."""
         pool = await self.get_pool()
         async with pool.connection() as conn:
             async with conn.cursor() as cur:
+                conditions = ["user_id = %s"]
+                params: List[Any] = [user_id]
+                if active_only:
+                    conditions.append("COALESCE(status, 'active') = 'active'")
                 if category:
-                    await cur.execute(
-                        "SELECT id, category, insight, source, created_at FROM user_insights "
-                        "WHERE user_id = %s AND category = %s ORDER BY created_at DESC LIMIT %s",
-                        (user_id, category, limit)
-                    )
-                else:
-                    await cur.execute(
-                        "SELECT id, category, insight, source, created_at FROM user_insights "
-                        "WHERE user_id = %s ORDER BY created_at DESC LIMIT %s",
-                        (user_id, limit)
-                    )
+                    conditions.append("category = %s")
+                    params.append(category)
+                if project_slug:
+                    conditions.append("project_slug = %s")
+                    params.append(project_slug)
+                params.append(limit)
+
+                where_clause = " AND ".join(conditions)
+                await cur.execute(
+                    "SELECT id, category, insight, source, created_at, "
+                    "COALESCE(status, 'active'), project_slug, valid_from, valid_until, superseded_by "
+                    f"FROM user_insights WHERE {where_clause} ORDER BY created_at DESC LIMIT %s",
+                    tuple(params)
+                )
                 rows = await cur.fetchall()
-                return [
-                    {
+                results = []
+                for r in rows:
+                    item = {
                         "id": str(r[0]),
                         "category": r[1],
                         "insight": r[2],
                         "source": r[3],
-                        "created_at": r[4].isoformat() if r[4] else None
+                        "created_at": r[4].isoformat() if r[4] else None,
                     }
-                    for r in rows
-                ]
+                    if len(r) >= 10:
+                        item.update({
+                            "status": r[5] or "active",
+                            "project_slug": r[6],
+                            "valid_from": r[7].isoformat() if r[7] else None,
+                            "valid_until": r[8].isoformat() if r[8] else None,
+                            "superseded_by": str(r[9]) if r[9] else None,
+                        })
+                    else:
+                        item.update({
+                            "status": "active",
+                            "project_slug": None,
+                            "valid_from": None,
+                            "valid_until": None,
+                            "superseded_by": None,
+                        })
+                    results.append(item)
+                return results
+
+    async def supersede_user_insight(self, old_insight_id: str, new_insight_id: str) -> bool:
+        """Marca um insight antigo como substituído (superseded) preservando o histórico temporal."""
+        pool = await self.get_pool()
+        async with pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "UPDATE user_insights SET status = 'superseded', valid_until = CURRENT_TIMESTAMP, "
+                    "superseded_by = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+                    (new_insight_id, old_insight_id)
+                )
+                return True
+
+    async def archive_user_insight(self, insight_id: str) -> bool:
+        """Arquiva um insight obsoleto sem apagá-lo do histórico."""
+        pool = await self.get_pool()
+        async with pool.connection() as conn:
+            async with conn.cursor() as cur:
+                await cur.execute(
+                    "UPDATE user_insights SET status = 'archived', valid_until = CURRENT_TIMESTAMP, "
+                    "updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+                    (insight_id,)
+                )
+                return True
 
     # --- Gestão de Sessões Conversacionais (Telegram / Contexto Inicial) ---
 
@@ -323,16 +406,22 @@ class DatabaseService:
             async with pool.connection() as conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT last_interaction_at, session_count FROM chat_sessions WHERE user_id = %s AND chat_id = %s",
+                        "SELECT last_interaction_at, session_count, COALESCE(last_extracted_session, 0) "
+                        "FROM chat_sessions WHERE user_id = %s AND chat_id = %s",
                         (user_id, chat_id)
                     )
                     row = await cur.fetchone()
+                    previous_session_count = None
+                    should_extract_previous = False
+                    last_extracted = 0
+
                     if row is None:
                         is_new_session = True
                         new_count = 1
                     else:
                         last_utc = row[0]
                         session_count = row[1] or 1
+                        last_extracted = int(row[2] or 0) if len(row) >= 3 else 0
                         if last_utc.tzinfo is None:
                             last_utc = last_utc.replace(tzinfo=timezone.utc)
                         last_sp = last_utc.astimezone(sp_tz)
@@ -341,6 +430,8 @@ class DatabaseService:
                         if elapsed >= threshold_seconds or now_sp.date() != last_sp.date():
                             is_new_session = True
                             new_count = session_count + 1
+                            previous_session_count = session_count
+                            should_extract_previous = last_extracted < session_count
                         else:
                             is_new_session = False
                             new_count = session_count
@@ -356,16 +447,25 @@ class DatabaseService:
                     self._get_memory_sessions()[mem_key] = {
                         "last_interaction_at": now_utc,
                         "session_count": new_count,
+                        "last_extracted_session": last_extracted,
                     }
-                    return {
+                    result = {
                         "is_new_session": is_new_session,
                         "session_count": new_count,
                         "thread_id": self._format_thread_id(user_id, new_count),
                     }
+                    if previous_session_count is not None:
+                        result["previous_session_count"] = previous_session_count
+                        result["should_extract_previous"] = should_extract_previous
+                    return result
         except Exception as e:
             logger.warning("Falha ao resolver sessão no Supabase (%s). Usando fallback em memória.", e)
             store = self._get_memory_sessions()
             prev = store.get(mem_key)
+            previous_session_count = None
+            should_extract_previous = False
+            last_extracted = int(prev.get("last_extracted_session", 0)) if prev else 0
+
             if prev is None:
                 is_new_session = True
                 new_count = 1
@@ -375,17 +475,27 @@ class DatabaseService:
                 elapsed = (now_utc - last_utc).total_seconds()
                 if elapsed >= threshold_seconds or now_sp.date() != last_sp.date():
                     is_new_session = True
+                    previous_session_count = prev["session_count"]
+                    should_extract_previous = last_extracted < previous_session_count
                     new_count = prev["session_count"] + 1
                 else:
                     is_new_session = False
                     new_count = prev["session_count"]
 
-            store[mem_key] = {"last_interaction_at": now_utc, "session_count": new_count}
-            return {
+            store[mem_key] = {
+                "last_interaction_at": now_utc,
+                "session_count": new_count,
+                "last_extracted_session": last_extracted,
+            }
+            result = {
                 "is_new_session": is_new_session,
                 "session_count": new_count,
                 "thread_id": self._format_thread_id(user_id, new_count),
             }
+            if previous_session_count is not None:
+                result["previous_session_count"] = previous_session_count
+                result["should_extract_previous"] = should_extract_previous
+            return result
 
     async def start_new_session(self, user_id: str, chat_id: str) -> Dict[str, Any]:
         """
@@ -401,11 +511,14 @@ class DatabaseService:
             async with pool.connection() as conn:
                 async with conn.cursor() as cur:
                     await cur.execute(
-                        "SELECT session_count FROM chat_sessions WHERE user_id = %s AND chat_id = %s",
+                        "SELECT session_count, COALESCE(last_extracted_session, 0) "
+                        "FROM chat_sessions WHERE user_id = %s AND chat_id = %s",
                         (user_id, chat_id)
                     )
                     row = await cur.fetchone()
-                    new_count = ((row[0] or 0) + 1) if row else 1
+                    prev_count = int(row[0] or 0) if row else 0
+                    last_extracted = int(row[1] or 0) if (row and len(row) >= 2) else 0
+                    new_count = prev_count + 1
 
                     await cur.execute("""
                         INSERT INTO chat_sessions (user_id, chat_id, last_interaction_at, session_count)
@@ -418,23 +531,94 @@ class DatabaseService:
                     self._get_memory_sessions()[mem_key] = {
                         "last_interaction_at": now_utc,
                         "session_count": new_count,
+                        "last_extracted_session": last_extracted,
                     }
-                    return {
+                    result = {
                         "is_new_session": True,
                         "session_count": new_count,
                         "thread_id": self._format_thread_id(user_id, new_count),
                     }
+                    if prev_count >= 1:
+                        result["previous_session_count"] = prev_count
+                        result["should_extract_previous"] = last_extracted < prev_count
+                    return result
         except Exception as e:
             logger.warning("Falha ao iniciar nova sessão no Supabase (%s). Usando fallback em memória.", e)
             store = self._get_memory_sessions()
             prev = store.get(mem_key)
-            new_count = (prev["session_count"] + 1) if prev else 1
-            store[mem_key] = {"last_interaction_at": now_utc, "session_count": new_count}
-            return {
+            prev_count = int(prev["session_count"]) if prev else 0
+            last_extracted = int(prev.get("last_extracted_session", 0)) if prev else 0
+            new_count = prev_count + 1
+            store[mem_key] = {
+                "last_interaction_at": now_utc,
+                "session_count": new_count,
+                "last_extracted_session": last_extracted,
+            }
+            result = {
                 "is_new_session": True,
                 "session_count": new_count,
                 "thread_id": self._format_thread_id(user_id, new_count),
             }
+            if prev_count >= 1:
+                result["previous_session_count"] = prev_count
+                result["should_extract_previous"] = last_extracted < prev_count
+            return result
+
+    async def get_idle_unextracted_sessions(self, idle_seconds: int = 7200) -> List[Dict[str, Any]]:
+        """Retorna sessões ociosas há pelo menos `idle_seconds` que ainda não passaram pelo Mem0."""
+        from datetime import datetime, timezone
+        try:
+            pool = await self.get_pool()
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT user_id, chat_id, session_count FROM chat_sessions "
+                        "WHERE COALESCE(last_extracted_session, 0) < session_count "
+                        "AND EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - last_interaction_at)) >= %s",
+                        (idle_seconds,)
+                    )
+                    rows = await cur.fetchall()
+                    return [
+                        {"user_id": str(r[0]), "chat_id": str(r[1]), "session_count": int(r[2])}
+                        for r in rows
+                    ]
+        except Exception as e:
+            logger.debug("Fallback em memória ao buscar sessões ociosas não extraídas: %s", e)
+            now_utc = datetime.now(timezone.utc)
+            results: List[Dict[str, Any]] = []
+            for key, data in self._get_memory_sessions().items():
+                try:
+                    u_id, c_id = key.split(":", 1)
+                except ValueError:
+                    continue
+                s_count = int(data.get("session_count", 0))
+                last_ext = int(data.get("last_extracted_session", 0))
+                last_dt = data.get("last_interaction_at")
+                if last_dt and last_ext < s_count and (now_utc - last_dt).total_seconds() >= idle_seconds:
+                    results.append({"user_id": u_id, "chat_id": c_id, "session_count": s_count})
+            return results
+
+    async def mark_session_extracted(self, user_id: str, chat_id: str, session_number: int) -> None:
+        """Registra que a sessão `session_number` já foi processada pelo Mem0."""
+        mem_key = f"{user_id}:{chat_id}"
+        mem_entry = self._get_memory_sessions().get(mem_key)
+        if mem_entry is not None:
+            mem_entry["last_extracted_session"] = max(
+                int(mem_entry.get("last_extracted_session", 0)),
+                int(session_number),
+            )
+        try:
+            pool = await self.get_pool()
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "UPDATE chat_sessions "
+                        "SET last_extracted_session = GREATEST(COALESCE(last_extracted_session, 0), %s) "
+                        "WHERE user_id = %s AND chat_id = %s",
+                        (int(session_number), user_id, chat_id)
+                    )
+        except Exception as e:
+            logger.warning("Falha ao marcar sessão %s como extraída no Supabase: %s", session_number, e)
 
     async def check_and_update_session(
         self,

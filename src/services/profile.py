@@ -97,42 +97,75 @@ class UserProfileService:
         category: str,
         insight: str,
         source: str = "chat",
-        user_id: str = "default"
+        user_id: str = "default",
+        project_slug: Optional[str] = None,
+        reconcile: bool = True,
     ) -> Dict[str, Any]:
         """
         Registra um novo insight sobre o Erik:
-        1. Salva no banco relacional Supabase.
-        2. Vetoriza no Qdrant.
-        3. Atualiza a nota viva no Obsidian.
+        - Se `reconcile=True` (padrão Mem0), executa reconciliação temporal (`ADD`, `UPDATE/superseded`, `NOOP`)
+          via `MemoryEvolutionService`, mantendo Supabase, Qdrant e Obsidian sincronizados.
+        - Se `reconcile=False`, grava diretamente com `point_id=record_id` no Qdrant.
         """
         cat = category.lower().strip()
         if cat not in self.CATEGORIES:
             cat = "preferencia_pessoal"
 
         insight_clean = insight.strip()
-        record_id = None
         effective_user_id = self.CANONICAL_USER_ID
 
-        # 1. Supabase (sempre grava no user_id canônico para paridade total entre MCP e Telegram)
-        try:
-            record_id = await self.db.add_user_insight(
-                user_id=effective_user_id,
+        if reconcile:
+            from src.domain.memory_evolution import MemoryEvolutionService
+            evo = MemoryEvolutionService(
+                db_service=self.db,
+                vector_db_service=self.vector_db,
+                profile_service=self,
+            )
+            return await evo.ingest_explicit_insight(
                 category=cat,
                 insight=insight_clean,
                 source=source,
+                project_slug=project_slug,
+                sync_obsidian=True,
             )
+
+        record_id = None
+        # 1. Supabase (inserção direta sem reconciliação LLM)
+        try:
+            try:
+                record_id = await self.db.add_user_insight(
+                    user_id=effective_user_id,
+                    category=cat,
+                    insight=insight_clean,
+                    source=source,
+                    project_slug=project_slug,
+                    status="active",
+                )
+            except TypeError:
+                record_id = await self.db.add_user_insight(
+                    user_id=effective_user_id,
+                    category=cat,
+                    insight=insight_clean,
+                    source=source,
+                )
         except Exception as e:
             logger.warning(f"Não foi possível salvar insight no Supabase: {e}")
 
-        # 2. Qdrant (Memória Semântica Vetorial)
+        # 2. Qdrant (Memória Semântica Vetorial com point_id == UUID do Supabase)
         try:
-            text_for_vector = f"Insight de perfil do Erik [{cat}]: {insight_clean} (Fonte: {source})"
+            proj_suffix = f" [Projeto: {project_slug}]" if project_slug else ""
+            text_for_vector = f"Insight de perfil do Erik [{cat}]{proj_suffix}: {insight_clean} (Fonte: {source})"
             metadata = {
                 "type": "user_insight",
+                "status": "active",
                 "category": cat,
+                "project_slug": project_slug or "",
                 "source": source,
-                "created_at": datetime.now().isoformat()
+                "created_at": datetime.now().isoformat(),
             }
+            if record_id:
+                metadata["point_id"] = record_id
+                metadata["path"] = f"memory://insight/{record_id}"
             await self.vector_db.upsert_documents(texts=[text_for_vector], metadatas=[metadata])
         except Exception as e:
             logger.warning(f"Não foi possível vetorizar insight no Qdrant: {e}")
@@ -146,37 +179,67 @@ class UserProfileService:
         return {
             "success": True,
             "id": record_id,
+            "action": "ADD",
+            "superseded_id": None,
             "category": cat,
+            "project_slug": project_slug,
             "insight": insight_clean,
-            "source": source
+            "source": source,
         }
 
-    async def _load_prioritized_insights(self, user_id: str = "default", limit: int = 30) -> Dict[str, List[str]]:
+    async def _fetch_active_insights_raw(self, query_user_id: str, limit: int = 30) -> List[Dict[str, Any]]:
+        try:
+            return await self.db.get_user_insights(
+                user_id=query_user_id,
+                limit=limit,
+                active_only=True,
+            )
+        except TypeError:
+            return await self.db.get_user_insights(user_id=query_user_id, limit=limit)
+
+    async def _load_prioritized_insights(
+        self,
+        user_id: str = "default",
+        limit: int = 30,
+        project_slug: Optional[str] = None,
+    ) -> Dict[str, List[str]]:
         """
-        Carrega insights priorizando SEMPRE os registros mais recentes do Supabase antes do baseline estático.
+        Carrega insights priorizando SEMPRE os registros ativos mais recentes do Supabase antes do baseline estático.
         Unifica leituras no user_id canônico ('default') para garantir paridade entre MCP e Telegram.
         """
         insights_by_cat: Dict[str, List[str]] = {k: [] for k in self.CATEGORIES}
         extra_insights: List[str] = []
+        project_insights: List[str] = []
+        target_slug = project_slug.strip().lower() if project_slug else None
 
-        # 1. Carrega insights dinâmicos mais recentes do Supabase (ORDER BY created_at DESC)
+        # 1. Carrega insights dinâmicos ativos mais recentes do Supabase (ORDER BY created_at DESC)
         query_user_id = self.CANONICAL_USER_ID
         try:
-            db_insights = await self.db.get_user_insights(user_id=query_user_id, limit=limit)
+            db_insights = await self._fetch_active_insights_raw(query_user_id=query_user_id, limit=limit)
             # Se a busca foi feita com um user_id legado específico e o canônico veio vazio, tenta o informado
             if not db_insights and user_id and user_id not in (self.CANONICAL_USER_ID, "unknown"):
-                db_insights = await self.db.get_user_insights(user_id=user_id, limit=limit)
+                db_insights = await self._fetch_active_insights_raw(query_user_id=user_id, limit=limit)
 
             for item in db_insights or []:
+                status = (item.get("status") or "active").lower().strip()
+                if status in ("superseded", "archived"):
+                    continue
+
                 c = (item.get("category") or "").lower().strip()
                 txt = (item.get("insight") or "").strip()
+                item_slug = (item.get("project_slug") or "").strip().lower() or None
                 if not txt:
                     continue
+
+                display_txt = f"[{item_slug}] {txt}" if item_slug else txt
+                if target_slug and item_slug == target_slug and txt not in project_insights:
+                    project_insights.append(txt)
+
                 if c in insights_by_cat:
-                    if txt not in insights_by_cat[c]:
-                        insights_by_cat[c].append(txt)
+                    if display_txt not in insights_by_cat[c]:
+                        insights_by_cat[c].append(display_txt)
                 else:
-                    formatted_extra = f"[{c.upper()}] {txt}" if c else txt
+                    formatted_extra = f"[{c.upper()}] {display_txt}" if c else display_txt
                     if formatted_extra not in extra_insights:
                         extra_insights.append(formatted_extra)
         except Exception as e:
@@ -190,6 +253,8 @@ class UserProfileService:
 
         if extra_insights:
             insights_by_cat["_extras"] = extra_insights
+        if project_insights:
+            insights_by_cat["_project"] = project_insights
 
         return insights_by_cat
 
@@ -198,14 +263,28 @@ class UserProfileService:
         insights_by_cat = await self._load_prioritized_insights(user_id=user_id, limit=30)
         return insights_by_cat.get("foco_atual", [])[:limit]
 
-    async def get_active_profile_summary(self, user_id: str = "default") -> str:
+    async def get_active_profile_summary(
+        self,
+        user_id: str = "default",
+        project_slug: Optional[str] = None,
+    ) -> str:
         """
-        Gera um resumo Markdown estruturado do perfil e padrões do Erik para ser injetado
+        Gera um resumo Markdown estruturado do perfil e padrões ativos do Erik para ser injetado
         no get_personal_context (MCP) e no contexto vivo de sessão (Telegram).
         """
-        insights_by_cat = await self._load_prioritized_insights(user_id=user_id, limit=30)
+        insights_by_cat = await self._load_prioritized_insights(
+            user_id=user_id,
+            limit=30,
+            project_slug=project_slug,
+        )
 
         lines = ["## 👤 Modelo de Perfil & Padrões Ativos do Erik"]
+        project_items = insights_by_cat.get("_project", [])
+        if project_slug and project_items:
+            lines.append(f"\n### 🚀 Contexto Ativo do Projeto: {project_slug.strip().lower()}")
+            for item in project_items:
+                lines.append(f"- {item}")
+
         for cat_key, title in self.CATEGORIES.items():
             items = insights_by_cat.get(cat_key, [])
             if items:

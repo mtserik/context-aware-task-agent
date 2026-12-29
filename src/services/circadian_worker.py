@@ -1,6 +1,7 @@
 import os
 import asyncio
 import logging
+import time
 from datetime import datetime
 from typing import Optional
 
@@ -8,7 +9,11 @@ from src.services.database import DatabaseService
 from src.services.telegram_bot import TelegramService
 from src.domain.tasks import TaskDomainService
 from src.domain.temporal import get_local_now, resolve_temporal_context
-from src.services.registry import get_obsidian_service, get_profile_service
+from src.services.registry import (
+    get_obsidian_service,
+    get_profile_service,
+    get_memory_evolution_service,
+)
 from src.services.telegram_bot import format_telegram_markdown
 
 logger = logging.getLogger("CircadianWorker")
@@ -35,6 +40,7 @@ async def circadian_worker(telegram_bot: TelegramService, db_service: DatabaseSe
 
     # Espera 10 segundos na inicialização para os serviços estabilizarem
     await asyncio.sleep(10)
+    last_idle_check = 0.0
 
     while True:
         try:
@@ -44,6 +50,22 @@ async def circadian_worker(telegram_bot: TelegramService, db_service: DatabaseSe
             minute = now.minute
             weekday = now.weekday()
             weekday_name = WEEKDAYS_PT.get(weekday, "Hoje")
+
+            # --- 0. EXTRATOR MEM0 PÓS-SESSÃO OCIOSA (a cada 5 minutos, zero LLM se não houver sessão idle) ---
+            if (time.monotonic() - last_idle_check) >= 300:
+                last_idle_check = time.monotonic()
+                try:
+                    idle_sessions = await db_service.get_idle_unextracted_sessions(idle_seconds=7200)
+                    if idle_sessions:
+                        evo = get_memory_evolution_service()
+                        for sess in idle_sessions:
+                            await evo.process_closed_session(
+                                sess["user_id"],
+                                sess["chat_id"],
+                                sess["session_count"],
+                            )
+                except Exception as mem_err:
+                    logger.warning(f"Aviso ao verificar sessões ociosas para Mem0: {mem_err}")
 
             if user_id and telegram_bot.application and telegram_bot.application.bot:
 

@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from src.services.search import SearchService
     from src.services.telegram_bot import TelegramService
     from src.domain.session import SessionDomainService
+    from src.domain.memory_evolution import MemoryEvolutionService
     from src.agent.engine import MaeveAgent
 
 logger = logging.getLogger("ServiceRegistry")
@@ -26,6 +27,7 @@ _journal_service: Optional["JournalService"] = None
 _culture_service: Optional["CultureService"] = None
 _book_domain_service: Optional["BookDomainService"] = None
 _session_service: Optional["SessionDomainService"] = None
+_memory_evolution_service: Optional["MemoryEvolutionService"] = None
 _maeve_agent: Optional["MaeveAgent"] = None
 
 def get_obsidian_service() -> "ObsidianService":
@@ -104,6 +106,13 @@ def get_session_service() -> "SessionDomainService":
         from src.domain.session import SessionDomainService
         _session_service = SessionDomainService()
     return _session_service
+
+def get_memory_evolution_service() -> "MemoryEvolutionService":
+    global _memory_evolution_service
+    if _memory_evolution_service is None:
+        from src.domain.memory_evolution import MemoryEvolutionService
+        _memory_evolution_service = MemoryEvolutionService()
+    return _memory_evolution_service
 
 def get_maeve_agent() -> Optional["MaeveAgent"]:
     global _maeve_agent

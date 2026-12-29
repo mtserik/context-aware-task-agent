@@ -18,6 +18,7 @@ class VectorDBService:
         self.client = None # Inicializado sob demanda ou em setup
         self.embeddings = OpenAIEmbeddings(model="text-embedding-3-small")
         self.collection_name = "maeve_knowledge"
+        self._indexes_ensured = False
 
     async def _get_client(self) -> AsyncQdrantClient:
         """Retorna o cliente assíncrono, inicializando-o se necessário."""
@@ -39,7 +40,9 @@ class VectorDBService:
                 collection_name=self.collection_name,
                 vectors_config=VectorParams(size=1536, distance=Distance.COSINE),
             )
-            for field in ["source", "path"]:
+
+        if not getattr(self, "_indexes_ensured", False):
+            for field in ["source", "path", "type", "status", "project_slug"]:
                 try:
                     await self.client.create_payload_index(
                         collection_name=self.collection_name,
@@ -48,6 +51,7 @@ class VectorDBService:
                     )
                 except Exception:
                     pass
+            self._indexes_ensured = True
 
     async def upsert_documents(self, texts: list[str], metadatas: list[dict] = None, batch_size: int = 25):
         """
@@ -78,9 +82,15 @@ class VectorDBService:
                 content_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 metadata["content_hash"] = content_hash
 
-                # Garantir que o ID seja estável e determinístico baseado no path/conteúdo
-                stable_key = metadata.get("path") or f"doc_{global_idx}_{text[:64]}"
-                point_id = str(uuid.uuid5(uuid.NAMESPACE_URL, stable_key))
+                # Permite point_id explícito (ex.: UUID do Supabase em user_insights) para update/delete atômico
+                explicit_point_id = metadata.get("point_id")
+                if explicit_point_id:
+                    point_id = str(uuid.UUID(str(explicit_point_id)))
+                    metadata.setdefault("path", f"memory://insight/{point_id}")
+                else:
+                    # Garantir que o ID seja estável e determinístico baseado no path/conteúdo
+                    stable_key = metadata.get("path") or f"doc_{global_idx}_{text[:64]}"
+                    point_id = str(uuid.uuid5(uuid.NAMESPACE_URL, stable_key))
 
                 points.append(PointStruct(
                     id=point_id,
@@ -106,7 +116,7 @@ class VectorDBService:
             query_kwargs: Dict[str, Any] = {
                 "collection_name": self.collection_name,
                 "query": query_vector,
-                "limit": limit,
+                "limit": limit + 5,
                 "with_payload": True,
             }
             if score_threshold is not None:
@@ -114,17 +124,36 @@ class VectorDBService:
 
             response = await client.query_points(**query_kwargs)
 
-            return [
-                {
-                    "content": point.payload.get("content", ""),
+            results = []
+            for point in response.points:
+                payload = point.payload or {}
+                if payload.get("status") in ("superseded", "archived"):
+                    continue
+                results.append({
+                    "content": payload.get("content", ""),
                     "score": getattr(point, "score", None),
-                    "metadata": {k: v for k, v in point.payload.items() if k != "content"}
-                }
-                for point in response.points
-            ]
+                    "metadata": {k: v for k, v in payload.items() if k != "content"}
+                })
+                if len(results) >= limit:
+                    break
+            return results
         except Exception as e:
             print(f"⚠️ [VectorDB] Falha ao consultar contexto: {e}")
             return []
+
+    async def delete_point(self, point_id: str) -> bool:
+        """Remove um ponto específico no Qdrant pelo seu ID (ex.: UUID de user_insight)."""
+        try:
+            client = await self._get_client()
+            normalized_id = str(uuid.UUID(str(point_id)))
+            await client.delete(
+                collection_name=self.collection_name,
+                points_selector=[normalized_id],
+            )
+            return True
+        except Exception as e:
+            print(f"⚠️ [VectorDB] Falha ao deletar ponto '{point_id}': {e}")
+            return False
 
     async def delete_by_path(self, path: str) -> bool:
         """Remove documentos/pontos associados a um caminho de arquivo no Qdrant."""

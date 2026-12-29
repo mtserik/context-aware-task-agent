@@ -926,3 +926,14 @@ class MaeveAgent:
             if txt:
                 return txt
         return "Processado."
+
+    async def get_thread_messages(self, thread_id: str) -> List[BaseMessage]:
+        """Recupera o histórico de mensagens de uma thread via API oficial do LangGraph."""
+        try:
+            config = {"configurable": {"thread_id": thread_id}}
+            snapshot = await self._graph.aget_state(config)
+            if snapshot and getattr(snapshot, "values", None):
+                return list(snapshot.values.get("messages", []))
+        except Exception as e:
+            logger.warning("Não foi possível ler estado da thread '%s': %s", thread_id, e)
+        return []

@@ -38,8 +38,8 @@ class TestTelegramMCPParity(unittest.IsolatedAsyncioTestCase):
         profile = UserProfileService(db_service=mock_db)
         summary = await profile.get_active_profile_summary(user_id="999999")
 
-        # Deve consultar sempre o user_id canônico 'default' para paridade MCP <-> Telegram
-        mock_db.get_user_insights.assert_called_with(user_id="default", limit=30)
+        # Deve consultar sempre o user_id canônico 'default' e active_only=True para paridade MCP <-> Telegram
+        mock_db.get_user_insights.assert_called_with(user_id="default", limit=30, active_only=True)
         self.assertIn("Foco 2027: PM001 Álgebra Linear com Prof. Cintya", summary)
         self.assertIn("Novo projeto de Dashboards GAS no iFood", summary)
         self.assertNotIn("50 questões da Prova 1", summary)
@@ -69,7 +69,7 @@ class TestTelegramMCPParity(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Alinhar Telegram ao padrão MCP", block)
             self.assertIn("Modelo de Perfil & Padrões Ativos do Erik", block)
             self.assertIn("Revisar PR da Maeve", block)
-            mock_db.get_user_insights.assert_called_with(user_id="default", limit=30)
+            mock_db.get_user_insights.assert_called_with(user_id="default", limit=30, active_only=True)
 
     # =========================================================================
     # 2. Briefing Matinal 100% Dinâmico
@@ -135,8 +135,8 @@ class TestTelegramMCPParity(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(s1["is_new_session"])
         self.assertEqual(s1["thread_id"], "tg-42-s1")
 
-        # 2) Dentro de 2h no mesmo dia -> mantém s1
-        db.get_pool = AsyncMock(return_value=_make_mock_pool((now_utc - timedelta(minutes=20), 1)))
+        # 2) Dentro de 2h no mesmo dia -> mantém s1 (usa timedelta curto para não cruzar meia-noite)
+        db.get_pool = AsyncMock(return_value=_make_mock_pool((now_utc - timedelta(seconds=10), 1)))
         s1_cont = await db.resolve_session("42", "42", threshold_seconds=7200)
         self.assertFalse(s1_cont["is_new_session"])
         self.assertEqual(s1_cont["thread_id"], "tg-42-s1")
