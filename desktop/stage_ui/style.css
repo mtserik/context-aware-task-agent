@@ -378,9 +378,11 @@ html, body {
 /* ---- Popover de Configurações ---- */
 .settings-popover {
   position: absolute;
-  right: 12px;
-  bottom: 332px;
-  width: 265px;
+  right: 268px;
+  bottom: 12px;
+  width: 275px;
+  max-height: 435px;
+  overflow-y: auto;
   background: rgba(9, 12, 18, 0.96);
   border: 1px solid rgba(148, 163, 184, 0.28);
   border-radius: 12px;
