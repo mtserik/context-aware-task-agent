@@ -33,8 +33,8 @@ def prune_tool_output(tool_name: str, raw_content: Any) -> str:
 
     tool_lower = (tool_name or "").lower()
 
-    # 1. Domínio de Conhecimento / Obsidian Vault
-    if "obsidian" in tool_lower or "knowledge" in tool_lower:
+    # 1. Domínio de Conhecimento / Obsidian Vault / Qdrant RAG
+    if any(k in tool_lower for k in ("obsidian", "knowledge", "memory_search")):
         if len(content_str) > MAX_KNOWLEDGE_CHARS:
             truncated = content_str[:MAX_KNOWLEDGE_CHARS].rstrip()
             total_len = len(content_str)

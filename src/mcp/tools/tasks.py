@@ -67,6 +67,7 @@ def register_task_tools(mcp: FastMCP) -> None:
                 priority=priority,
                 project_id=project_id,
             )
+            return result.message
         except Exception as e:
             logger.error("Erro em create_task: %s", e)
             return f"Erro ao criar tarefa: {str(e)}"

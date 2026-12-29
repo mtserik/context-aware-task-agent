@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from src.services.database import DatabaseService
     from src.services.search import SearchService
     from src.services.telegram_bot import TelegramService
+    from src.domain.session import SessionDomainService
     from src.agent.engine import MaeveAgent
 
 logger = logging.getLogger("ServiceRegistry")
@@ -24,6 +25,7 @@ _profile_service: Optional["UserProfileService"] = None
 _journal_service: Optional["JournalService"] = None
 _culture_service: Optional["CultureService"] = None
 _book_domain_service: Optional["BookDomainService"] = None
+_session_service: Optional["SessionDomainService"] = None
 _maeve_agent: Optional["MaeveAgent"] = None
 
 def get_obsidian_service() -> "ObsidianService":
@@ -95,6 +97,13 @@ def get_book_domain_service() -> "BookDomainService":
         from src.domain.books import BookDomainService
         _book_domain_service = BookDomainService()
     return _book_domain_service
+
+def get_session_service() -> "SessionDomainService":
+    global _session_service
+    if _session_service is None:
+        from src.domain.session import SessionDomainService
+        _session_service = SessionDomainService()
+    return _session_service
 
 def get_maeve_agent() -> Optional["MaeveAgent"]:
     global _maeve_agent

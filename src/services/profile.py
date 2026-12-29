@@ -30,12 +30,14 @@ class UserProfileService:
         "ritmo_energia": "⚡ Ritmo Circadiano & Gestão de Energia"
     }
 
-    # Baseline resiliente fundamentado no histórico real de interações
+    CANONICAL_USER_ID = "default"
+
+    # Baseline resiliente fundamentado no perfil atual do Erik (usado apenas como complemento aos insights do Supabase)
     DEFAULT_PROFILE = {
         "foco_atual": [
-            "Mestrado IMECC/Unicamp: Disciplina PM003 (Análise no Rn) — meta de resolução das 50 questões da Prova 1.",
-            "Evolução arquitetural da Maeve: Transformação em parceira holística de vida, estudos e trabalho.",
-            "Trilha de Dados JDE e Engenharia de IA."
+            "Mestrado IMECC/Unicamp: Construção de base sólida em Álgebra Linear e Geometria Analítica (PM001) antes de retomar Análise no Rn (PM003).",
+            "Evolução arquitetural da Maeve: Parceira holística de vida, estudos e trabalho com paridade entre MCP e Telegram.",
+            "Atuação em Dados e Engenharia de IA no iFood (Market Share, Databricks e automações)."
         ],
         "estilo_cognitivo": [
             "Alta profundidade analítica: Rende melhor em blocos de foco contínuos (Chunking de 1h30 a 2h) sem interrupções.",
@@ -109,10 +111,16 @@ class UserProfileService:
 
         insight_clean = insight.strip()
         record_id = None
+        effective_user_id = self.CANONICAL_USER_ID
 
-        # 1. Supabase
+        # 1. Supabase (sempre grava no user_id canônico para paridade total entre MCP e Telegram)
         try:
-            record_id = await self.db.add_user_insight(user_id=user_id, category=cat, insight=insight_clean, source=source)
+            record_id = await self.db.add_user_insight(
+                user_id=effective_user_id,
+                category=cat,
+                insight=insight_clean,
+                source=source,
+            )
         except Exception as e:
             logger.warning(f"Não foi possível salvar insight no Supabase: {e}")
 
@@ -131,7 +139,7 @@ class UserProfileService:
 
         # 3. Atualiza Nota no Obsidian
         try:
-            await self.sync_profile_to_obsidian(user_id=user_id)
+            await self.sync_profile_to_obsidian(user_id=effective_user_id)
         except Exception as e:
             logger.warning(f"Não foi possível sincronizar nota de perfil no Obsidian: {e}")
 
@@ -143,31 +151,73 @@ class UserProfileService:
             "source": source
         }
 
+    async def _load_prioritized_insights(self, user_id: str = "default", limit: int = 30) -> Dict[str, List[str]]:
+        """
+        Carrega insights priorizando SEMPRE os registros mais recentes do Supabase antes do baseline estático.
+        Unifica leituras no user_id canônico ('default') para garantir paridade entre MCP e Telegram.
+        """
+        insights_by_cat: Dict[str, List[str]] = {k: [] for k in self.CATEGORIES}
+        extra_insights: List[str] = []
+
+        # 1. Carrega insights dinâmicos mais recentes do Supabase (ORDER BY created_at DESC)
+        query_user_id = self.CANONICAL_USER_ID
+        try:
+            db_insights = await self.db.get_user_insights(user_id=query_user_id, limit=limit)
+            # Se a busca foi feita com um user_id legado específico e o canônico veio vazio, tenta o informado
+            if not db_insights and user_id and user_id not in (self.CANONICAL_USER_ID, "unknown"):
+                db_insights = await self.db.get_user_insights(user_id=user_id, limit=limit)
+
+            for item in db_insights or []:
+                c = (item.get("category") or "").lower().strip()
+                txt = (item.get("insight") or "").strip()
+                if not txt:
+                    continue
+                if c in insights_by_cat:
+                    if txt not in insights_by_cat[c]:
+                        insights_by_cat[c].append(txt)
+                else:
+                    formatted_extra = f"[{c.upper()}] {txt}" if c else txt
+                    if formatted_extra not in extra_insights:
+                        extra_insights.append(formatted_extra)
+        except Exception as e:
+            logger.debug(f"Usando baseline padrão de perfil (Supabase offline ou vazio): {e}")
+
+        # 2. Complementa com baseline apenas para preencher lacunas sem expulsar insights recentes
+        for cat_key, default_items in self.DEFAULT_PROFILE.items():
+            for d_item in default_items:
+                if d_item not in insights_by_cat[cat_key]:
+                    insights_by_cat[cat_key].append(d_item)
+
+        if extra_insights:
+            insights_by_cat["_extras"] = extra_insights
+
+        return insights_by_cat
+
+    async def get_current_focus_items(self, user_id: str = "default", limit: int = 3) -> List[str]:
+        """Retorna os focos prioritários mais recentes do Erik (Supabase primeiro, fallback no baseline)."""
+        insights_by_cat = await self._load_prioritized_insights(user_id=user_id, limit=30)
+        return insights_by_cat.get("foco_atual", [])[:limit]
+
     async def get_active_profile_summary(self, user_id: str = "default") -> str:
         """
         Gera um resumo Markdown estruturado do perfil e padrões do Erik para ser injetado
-        no get_personal_context e enriquecer as tomadas de decisão da Maeve.
+        no get_personal_context (MCP) e no contexto vivo de sessão (Telegram).
         """
-        insights_by_cat = {k: list(v) for k, v in self.DEFAULT_PROFILE.items()}
-
-        # Tenta carregar do Supabase se disponível
-        try:
-            db_insights = await self.db.get_user_insights(user_id=user_id, limit=30)
-            for item in db_insights:
-                c = item.get("category")
-                txt = item.get("insight")
-                if c in insights_by_cat and txt not in insights_by_cat[c]:
-                    insights_by_cat[c].append(txt)
-        except Exception as e:
-            logger.debug(f"Usando baseline padrão de perfil (Supabase offline ou vazio): {e}")
+        insights_by_cat = await self._load_prioritized_insights(user_id=user_id, limit=30)
 
         lines = ["## 👤 Modelo de Perfil & Padrões Ativos do Erik"]
         for cat_key, title in self.CATEGORIES.items():
             items = insights_by_cat.get(cat_key, [])
             if items:
                 lines.append(f"\n### {title}")
-                for item in items[:4]:  # Top 4 por categoria para não sobrecarregar prompt
+                for item in items[:4]:  # Top 4 mais recentes por categoria
                     lines.append(f"- {item}")
+
+        extras = insights_by_cat.get("_extras", [])
+        if extras:
+            lines.append("\n### 📌 Outros Insights Recentes")
+            for item in extras[:4]:
+                lines.append(f"- {item}")
 
         return "\n".join(lines)
 

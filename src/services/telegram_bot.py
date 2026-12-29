@@ -192,6 +192,27 @@ class TelegramService:
         greeting = journal_svc.get_greeting()
         await update.message.reply_text(greeting, parse_mode="Markdown")
 
+    async def novo_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """Handler para o comando /novo (e /reset) — inicia uma nova sessão limpa no Telegram."""
+        user_id = str(update.effective_user.id)
+        chat_id = str(update.effective_chat.id)
+        if self.allowed_user_id and user_id != self.allowed_user_id:
+            await update.message.reply_text("Sinto muito, mas não estou autorizada a conversar com você.")
+            return
+
+        from src.services.registry import get_database_service, get_session_service
+        db_service = get_database_service()
+        session_service = get_session_service()
+
+        session_meta = await db_service.start_new_session(user_id, chat_id)
+        session_service.invalidate_cache(user_id)
+        logging.info(
+            f"✨ [Telegram Bot]: Nova sessão manual iniciada para usuário {user_id} -> {session_meta['thread_id']}"
+        )
+        await update.message.reply_text(
+            "✨ Sessão zerada! Pode mandar o novo assunto que estou com o contexto limpo e atualizado."
+        )
+
     async def _send_long_message(self, messageable, text: str, context: Optional[ContextTypes.DEFAULT_TYPE] = None, **kwargs):
         """
         Envia mensagens dividindo em blocos semanticamente naturais (fluxo humano de pensamento)
@@ -312,28 +333,32 @@ class TelegramService:
         """Método auxiliar para processar texto com a Maeve usando streaming de eventos."""
         user_id = str(update.effective_user.id)
         chat_id = str(update.effective_chat.id)
-        thread_id = f"tg-{user_id}"
+        thread_id = f"tg-{user_id}-s1"
+        status_msg = None
         
         await context.bot.send_chat_action(chat_id=update.effective_chat.id, action="typing")
         
         try:
-            from src.services.registry import get_maeve_agent, get_database_service
+            from src.services.registry import get_maeve_agent, get_database_service, get_session_service
             from src.agent.engine import extract_text_from_message
-            from src.domain.session import SessionDomainService
 
             maeve = self.maeve or get_maeve_agent()
             if not maeve:
                 await update.message.reply_text("O motor da Maeve está aquecendo. Tente novamente em alguns segundos.")
                 return
 
-            # Ancoragem Operacional Contínua (Living Session Grounding - Sprint 22)
+            # Ancoragem Operacional Contínua + Rotação Automática de Sessão (paridade com Antigravity MCP)
             session_context = None
             try:
                 db_service = get_database_service()
-                is_new_session = await db_service.check_and_update_session(user_id, chat_id, threshold_seconds=7200)
-                if is_new_session:
-                    logging.info(f"✨ [Telegram Bot]: Nova sessão detectada para usuário {user_id}. Injetando contexto operacional...")
-                session_service = SessionDomainService()
+                session_service = get_session_service()
+                session_meta = await db_service.resolve_session(user_id, chat_id, threshold_seconds=7200)
+                thread_id = session_meta["thread_id"]
+                if session_meta["is_new_session"]:
+                    logging.info(
+                        f"✨ [Telegram Bot]: Nova sessão detectada para usuário {user_id} -> {thread_id}. Recarregando contexto operacional..."
+                    )
+                    session_service.invalidate_cache(user_id)
                 session_context = await session_service.get_living_session_context(user_id=user_id)
             except Exception as session_err:
                 logging.warning(f"Erro ao verificar/construir contexto de sessão: {session_err}")
@@ -341,7 +366,6 @@ class TelegramService:
             from langchain_core.messages import HumanMessage
             msg = HumanMessage(content=text, additional_kwargs={"user_id": user_id, "chat_id": chat_id})
             
-            status_msg = None
             final_response = ""
 
             # 1. Consome os eventos do agente
@@ -649,6 +673,8 @@ class TelegramService:
         
         # Handlers
         self.application.add_handler(CommandHandler('start', self.start))
+        self.application.add_handler(CommandHandler('novo', self.novo_command))
+        self.application.add_handler(CommandHandler('reset', self.novo_command))
         self.application.add_handler(CommandHandler('voz', self.change_voice_command))
         self.application.add_handler(CommandHandler('diario', self.diario_command))
         self.application.add_handler(CallbackQueryHandler(self.voice_callback_handler))

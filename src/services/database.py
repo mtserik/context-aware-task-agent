@@ -18,6 +18,7 @@ class DatabaseService:
         self.connection_string = os.getenv("SUPABASE_DB_URL")
         self.pool = None
         self._checkpointer = None
+        self._memory_sessions: Dict[str, Dict[str, Any]] = {}
 
     async def get_pool(self) -> AsyncConnectionPool:
         if self.pool is None:
@@ -284,25 +285,38 @@ class DatabaseService:
 
     # --- Gestão de Sessões Conversacionais (Telegram / Contexto Inicial) ---
 
-    async def check_and_update_session(
+    def _get_memory_sessions(self) -> Dict[str, Dict[str, Any]]:
+        """Acesso lazy ao fallback em memória (resiliente a instâncias criadas via __new__)."""
+        store = getattr(self, "_memory_sessions", None)
+        if store is None:
+            store = {}
+            self._memory_sessions = store
+        return store
+
+    @staticmethod
+    def _format_thread_id(user_id: str, session_count: int) -> str:
+        return f"tg-{user_id}-s{session_count}"
+
+    async def resolve_session(
         self,
         user_id: str,
         chat_id: str,
         threshold_seconds: int = 7200,
-    ) -> bool:
+    ) -> Dict[str, Any]:
         """
-        Verifica se a interação atual deve ser considerada uma NOVA CONVERSA (Sessão).
-        Critérios:
+        Resolve a sessão conversacional ativa do usuário e gera um `thread_id` isolado por sessão.
+        Dispara uma nova sessão (rotacionando `thread_id = tg-{user_id}-s{session_count}`) quando:
         1. Primeira interação registrada do usuário.
-        2. Mais de 2 horas (threshold_seconds) de inatividade desde a última mensagem.
+        2. Mais de `threshold_seconds` (padrão: 2h) de inatividade desde a última mensagem.
         3. Mudança de dia civil no fuso de São Paulo (America/Sao_Paulo).
-        Atualiza o carimbo last_interaction_at para o momento atual.
+        Atualiza `last_interaction_at` e `session_count` no Supabase (com fallback em memória).
         """
         from zoneinfo import ZoneInfo
         from datetime import datetime, timezone
         sp_tz = ZoneInfo("America/Sao_Paulo")
         now_utc = datetime.now(timezone.utc)
         now_sp = now_utc.astimezone(sp_tz)
+        mem_key = f"{user_id}:{chat_id}"
 
         try:
             pool = await self.get_pool()
@@ -313,7 +327,6 @@ class DatabaseService:
                         (user_id, chat_id)
                     )
                     row = await cur.fetchone()
-                    is_new_session = False
                     if row is None:
                         is_new_session = True
                         new_count = 1
@@ -340,10 +353,100 @@ class DatabaseService:
                                       session_count = EXCLUDED.session_count;
                     """, (user_id, chat_id, now_utc, new_count))
 
-                    return is_new_session
+                    self._get_memory_sessions()[mem_key] = {
+                        "last_interaction_at": now_utc,
+                        "session_count": new_count,
+                    }
+                    return {
+                        "is_new_session": is_new_session,
+                        "session_count": new_count,
+                        "thread_id": self._format_thread_id(user_id, new_count),
+                    }
         except Exception as e:
-            logger.warning("Falha ao checar/atualizar sessão no Supabase (%s). Defaulting to False.", e)
-            return False
+            logger.warning("Falha ao resolver sessão no Supabase (%s). Usando fallback em memória.", e)
+            store = self._get_memory_sessions()
+            prev = store.get(mem_key)
+            if prev is None:
+                is_new_session = True
+                new_count = 1
+            else:
+                last_utc = prev["last_interaction_at"]
+                last_sp = last_utc.astimezone(sp_tz)
+                elapsed = (now_utc - last_utc).total_seconds()
+                if elapsed >= threshold_seconds or now_sp.date() != last_sp.date():
+                    is_new_session = True
+                    new_count = prev["session_count"] + 1
+                else:
+                    is_new_session = False
+                    new_count = prev["session_count"]
+
+            store[mem_key] = {"last_interaction_at": now_utc, "session_count": new_count}
+            return {
+                "is_new_session": is_new_session,
+                "session_count": new_count,
+                "thread_id": self._format_thread_id(user_id, new_count),
+            }
+
+    async def start_new_session(self, user_id: str, chat_id: str) -> Dict[str, Any]:
+        """
+        Força imediatamente a abertura de uma nova sessão limpa (comando /novo no Telegram),
+        incrementando `session_count` e gerando um novo `thread_id` isolado.
+        """
+        from datetime import datetime, timezone
+        now_utc = datetime.now(timezone.utc)
+        mem_key = f"{user_id}:{chat_id}"
+
+        try:
+            pool = await self.get_pool()
+            async with pool.connection() as conn:
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "SELECT session_count FROM chat_sessions WHERE user_id = %s AND chat_id = %s",
+                        (user_id, chat_id)
+                    )
+                    row = await cur.fetchone()
+                    new_count = ((row[0] or 0) + 1) if row else 1
+
+                    await cur.execute("""
+                        INSERT INTO chat_sessions (user_id, chat_id, last_interaction_at, session_count)
+                        VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (user_id, chat_id)
+                        DO UPDATE SET last_interaction_at = EXCLUDED.last_interaction_at,
+                                      session_count = EXCLUDED.session_count;
+                    """, (user_id, chat_id, now_utc, new_count))
+
+                    self._get_memory_sessions()[mem_key] = {
+                        "last_interaction_at": now_utc,
+                        "session_count": new_count,
+                    }
+                    return {
+                        "is_new_session": True,
+                        "session_count": new_count,
+                        "thread_id": self._format_thread_id(user_id, new_count),
+                    }
+        except Exception as e:
+            logger.warning("Falha ao iniciar nova sessão no Supabase (%s). Usando fallback em memória.", e)
+            store = self._get_memory_sessions()
+            prev = store.get(mem_key)
+            new_count = (prev["session_count"] + 1) if prev else 1
+            store[mem_key] = {"last_interaction_at": now_utc, "session_count": new_count}
+            return {
+                "is_new_session": True,
+                "session_count": new_count,
+                "thread_id": self._format_thread_id(user_id, new_count),
+            }
+
+    async def check_and_update_session(
+        self,
+        user_id: str,
+        chat_id: str,
+        threshold_seconds: int = 7200,
+    ) -> bool:
+        """
+        Wrapper retrocompatível que retorna apenas o booleano `is_new_session`.
+        """
+        res = await self.resolve_session(user_id, chat_id, threshold_seconds=threshold_seconds)
+        return bool(res.get("is_new_session", False))
 
     async def get_session_info(self, user_id: str, chat_id: str) -> Optional[Dict[str, Any]]:
         """Retorna metadados da sessão conversacional atual."""

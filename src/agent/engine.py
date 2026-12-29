@@ -20,7 +20,7 @@ except ImportError:
 
 from src.agent.state import AgentState, IntentDomain
 from src.agent.prompts import SYSTEM_PROMPT_TEMPLATE, get_system_prompt, get_system_prompt_parts, get_planner_prompt_parts
-from src.services.registry import get_vector_db_service
+from src.services.registry import get_vector_db_service, get_session_service
 from src.domain.tasks import normalize_ticktick_date
 from src.domain.temporal import resolve_temporal_context
 from src.domain.session import SessionDomainService
@@ -29,11 +29,14 @@ from src.agent.memory.summarizer import RollingMemorySummarizer
 from src.agent.tools.pruning import prune_tool_messages
 from src.agent.tools import (
     ALL_TOOLS,
+    ALL_EXECUTABLE_TOOLS,
+    UNIFIED_AGENT_TOOLS,
     TASK_TOOLS,
     KNOWLEDGE_TOOLS,
     REMINDER_TOOLS,
     SEARCH_TOOLS,
     get_tools_for_intent,
+    get_unified_agent_tools,
     # Re-export tools for backward compatibility
     create_ticktick_task,
     batch_update_ticktick_tasks,
@@ -66,8 +69,8 @@ logger = logging.getLogger("MaeveEngine")
 
 # Alias para compatibilidade retroativa com suíte de testes
 _normalize_ticktick_date = normalize_ticktick_date
-tools = ALL_TOOLS
-tool_node = ToolNode(ALL_TOOLS)
+tools = UNIFIED_AGENT_TOOLS
+tool_node = ToolNode(ALL_EXECUTABLE_TOOLS)
 
 # --- Funções Utilitárias de Pipeline ---
 
@@ -297,7 +300,7 @@ class MaeveAgent:
 
         # Cache de modelos estáticos legados para compatibilidade
         self.fast_model = self.fast_model_base.bind_tools(ALL_TOOLS)
-        self.smart_model = self.smart_model_base.bind_tools(ALL_TOOLS)
+        self.smart_model = self.smart_model_base.bind_tools(UNIFIED_AGENT_TOOLS)
 
         self._vector_db = get_vector_db_service()
 
@@ -319,6 +322,18 @@ class MaeveAgent:
 
         self._graph = self._build_graph(checkpointer)
 
+    @staticmethod
+    def _is_unified_smart_mode() -> bool:
+        """
+        Modo Single-Brain Smart ReAct (padrão 2.1 — Paridade com Antigravity MCP):
+        O modelo de fronteira (MAEVE_SMART_MODEL) assume diretamente o ciclo ReAct com
+        o catálogo unificado de ferramentas (FastMCP + CRUD TickTick/Obsidian), sem
+        roteador intermediário, sem inércia de domínio e sem split Planner -> Executor.
+        """
+        unified_brain = os.getenv("MAEVE_UNIFIED_BRAIN", "true").lower() == "true"
+        smart_only = os.getenv("MAEVE_TELEGRAM_SMART_ONLY", "true").lower() == "true"
+        return unified_brain and smart_only
+
     def _build_graph(self, checkpointer):
         workflow = StateGraph(AgentState)
 
@@ -327,15 +342,17 @@ class MaeveAgent:
         workflow.add_node("call_model", self._call_model_node)
         workflow.add_node("tools", tool_node)
 
-        workflow.set_entry_point("router")
-
-        # Roteamento condicional: se a tarefa exigir planejamento estratégico (Sonnet), vai para planner.
-        # Caso contrário, vai direto para execução operacional (Luna).
-        workflow.add_conditional_edges(
-            "router",
-            lambda x: "planner" if (x.get("routing_metadata") or {}).get("plan_required") else "call_model"
-        )
-        workflow.add_edge("planner", "call_model")
+        if self._is_unified_smart_mode():
+            # Ciclo Single-Brain ReAct puro (idêntico ao Antigravity MCP):
+            # zero chamada extra de roteamento e zero contaminação por inércia de domínio.
+            workflow.set_entry_point("call_model")
+        else:
+            workflow.set_entry_point("router")
+            workflow.add_conditional_edges(
+                "router",
+                lambda x: "planner" if (x.get("routing_metadata") or {}).get("plan_required") else "call_model"
+            )
+            workflow.add_edge("planner", "call_model")
 
         workflow.add_conditional_edges(
             "call_model",
@@ -646,7 +663,7 @@ class MaeveAgent:
         if not session_context and user_msg:
             try:
                 u_id = user_msg.additional_kwargs.get("user_id", "unknown")
-                session_service = SessionDomainService()
+                session_service = get_session_service()
                 session_context = await session_service.get_living_session_context(user_id=u_id)
             except Exception as e:
                 logger.warning("Falha ao obter living session context no planner: %s", e)
@@ -694,27 +711,37 @@ class MaeveAgent:
 
     async def _call_model_node(self, state: AgentState) -> Dict[str, Any]:
         """
-        Executa a inferência operacional aplicando Dynamic Tool Binding e Anthropic Prompt Caching (90% desconto de tokens).
-        Arquitetura Planner-Executor: O executor físico de ferramentas é SEMPRE o fast_model_base (GPT-5.6 Luna).
+        Executa o ciclo ReAct com Anthropic Prompt Caching (90% desconto no bloco estático,
+        catálogo de ferramentas e histórico).
+        - Modo Padrão (Single-Brain Smart / Paridade Antigravity MCP): usa sempre `smart_model_base`
+          com catálogo unificado (`UNIFIED_AGENT_TOOLS`) e busca semântica sob demanda via `memory_search`.
+        - Modo Legado (`MAEVE_UNIFIED_BRAIN=false`): preserva roteamento Tri-Tier com tool binding por domínio.
         """
-        routing = state.get("routing_metadata") or {"model": "fast", "domain": "general"}
+        routing = state.get("routing_metadata") or {"model": "smart", "domain": "general"}
         current_intent = state.get("current_intent") or routing.get("domain", "general")
-        brain = state.get("brain") or routing.get("brain", "none")
+        brain = state.get("brain") or routing.get("brain", "sonnet")
         unified_brain = os.getenv("MAEVE_UNIFIED_BRAIN", "true").lower() == "true"
+        unified_smart = self._is_unified_smart_mode()
 
-        # Modo Single-Brain Unified ReAct (Sprint 23):
-        # Quando o cérebro designado é o Sonnet (brain == 'sonnet' ou complexidade >= 4) e MAEVE_UNIFIED_BRAIN=true,
-        # o próprio modelo de fronteira assume a execução direta do ciclo ReAct (ferramentas + resposta final).
-        # A Luna (fast_model_base) permanece para saudações, tarefas de rotina planejadas por Terra e confirmações.
-        if os.getenv("MAEVE_ALWAYS_USE_SMART_FOR_EXECUTION", "false").lower() == "true" or (unified_brain and brain == "sonnet"):
+        if (
+            unified_smart
+            or os.getenv("MAEVE_ALWAYS_USE_SMART_FOR_EXECUTION", "false").lower() == "true"
+            or (unified_brain and brain == "sonnet")
+        ):
             base_model = self.smart_model_base
         else:
             base_model = self.fast_model_base
 
         is_anthropic = _is_anthropic_model(base_model)
 
-        # 1. Dynamic Tool Binding com Anthropic Tool Caching
-        active_tools = get_tools_for_intent(current_intent)
+        # 1. Tool Binding com Anthropic Tool Caching
+        # No modo Single-Brain Smart, o catálogo de ferramentas é constante (UNIFIED_AGENT_TOOLS),
+        # maximizando acertos de Prompt Caching da Anthropic e garantindo paridade total com o MCP.
+        if unified_smart:
+            active_tools = get_unified_agent_tools()
+        else:
+            active_tools = get_tools_for_intent(current_intent)
+
         if active_tools:
             if is_anthropic and _ANTHROPIC_AVAILABLE:
                 from langchain_anthropic.chat_models import convert_to_anthropic_tool
@@ -727,10 +754,11 @@ class MaeveAgent:
         else:
             llm = base_model
 
-        # 2. Poda de Tool Messages e Compactação Hierárquica de Histórico (Sprint 22)
+        # 2. Poda de Tool Messages e Compactação Hierárquica de Histórico da Sessão Atual
         pruned_messages = prune_tool_messages(state['messages'])
         compacted_messages = await self.summarizer.compact_history(pruned_messages)
-        final_messages = _sanitize_message_history(compacted_messages, limit=30)
+        session_summary, non_summary_messages = RollingMemorySummarizer.extract_existing_summary(compacted_messages)
+        final_messages = _sanitize_message_history(non_summary_messages, limit=30)
 
         # 3. Extração de Contexto do Usuário
         user_msg = next((m for m in reversed(final_messages) if isinstance(m, HumanMessage)), None)
@@ -738,27 +766,22 @@ class MaeveAgent:
         chat_id = user_msg.additional_kwargs.get("chat_id", "unknown") if user_msg else "unknown"
         last_query = user_msg.content if user_msg else ""
 
-        # 4. Busca Seletiva e Proativa no RAG (Qdrant) com Contextual Query Expansion (Sprint 23)
-        # Permite busca semântica proativa em knowledge, general, chat ou queries com densidade
-        should_search_rag = bool(last_query) and (
-            current_intent in ["knowledge", "general", "chat"] or len(str(last_query).split()) >= 3
-        )
-        if should_search_rag:
+        # 4. RAG Sob Demanda (padrão Antigravity MCP: sem auto-RAG cego contaminando mensagens)
+        # Se MAEVE_AUTO_RAG=true for ativado explicitamente, mantém busca automática legada.
+        auto_rag_enabled = os.getenv("MAEVE_AUTO_RAG", "false").lower() == "true"
+        context_docs = []
+        if auto_rag_enabled and last_query:
             clean_q = str(last_query).strip().lower()
-            if len(clean_q) < 5 or clean_q in ["oi", "olá", "ola", "bom dia", "boa tarde", "boa noite", "valeu", "ok"]:
-                should_search_rag = False
-
-        if should_search_rag:
-            expanded_query = self.query_expander.expand_query(str(last_query), final_messages[:-1])
-            context_docs = await self._vector_db.search_context(expanded_query, limit=3, score_threshold=0.68)
-        else:
-            context_docs = []
+            is_trivial = len(clean_q) < 5 or clean_q in ["oi", "olá", "ola", "bom dia", "boa tarde", "boa noite", "valeu", "ok"]
+            if not is_trivial and (current_intent in ["knowledge", "general", "chat"] or len(str(last_query).split()) >= 3):
+                expanded_query = self.query_expander.expand_query(str(last_query), final_messages[:-1])
+                context_docs = await self._vector_db.search_context(expanded_query, limit=3, score_threshold=0.68)
 
         context_str = "\n".join([
             f"- {doc['metadata'].get('title', 'Nota')}: {doc['content'][:1000]}" for doc in context_docs
         ])
 
-        # 5. Compilação de Contexto Temporal e System Prompt (Persona Dinâmica Assimétrica + Injeção de Plano)
+        # 5. Compilação de Contexto Temporal e System Prompt
         plan = state.get("plan")
         plan_directive = ""
         if plan:
@@ -783,7 +806,7 @@ class MaeveAgent:
         session_context = state.get("session_context")
         if not session_context:
             try:
-                session_service = SessionDomainService()
+                session_service = get_session_service()
                 session_context = await session_service.get_living_session_context(user_id=user_id)
             except Exception as e:
                 logger.warning("Falha ao obter living session context no call_model: %s", e)
@@ -796,6 +819,13 @@ class MaeveAgent:
             session_context=session_context,
             **temporal,
         )
+
+        # Injeta o resumo consolidado da sessão atual (antes era descartado no filtro de SystemMessage!)
+        if session_summary:
+            dynamic_prompt += (
+                "\n\n# RESUMO CONSOLIDADO DESTA SESSÃO:\n"
+                f"<resumo_sessao_consolidada>\n{session_summary}\n</resumo_sessao_consolidada>"
+            )
 
         if plan_directive:
             dynamic_prompt += plan_directive
