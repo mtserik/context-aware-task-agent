@@ -29,7 +29,10 @@ class DesktopConfig:
     openai_tts_voice: str = "nova"
     openai_tts_model: str = "gpt-4o-mini-tts"
     openai_tts_instructions: str = (
-        "Fale em português do Brasil de forma natural, calorosa, direta e conversacional."
+        "Language & Accent: Native Brazilian Portuguese (Sao Paulo), super natural and fluid everyday speech. "
+        "Identity: Maeve, a clever, playful, warm Brazilian tech best friend and senior dev partner chatting with Erik. "
+        "Tone: Expressive, lighthearted, genuine warmth with a slight smirk in her voice, never robotic or formal. "
+        "Pacing: Lively, dynamic conversational rhythm with expressive emphasis on key words and natural breathing."
     )
     stt_model: str = "large-v3-turbo"
     stt_language: str = "pt"
@@ -68,7 +71,12 @@ class DesktopConfig:
             openai_tts_model=os.getenv("MAEVE_OPENAI_TTS_MODEL", "gpt-4o-mini-tts").strip(),
             openai_tts_instructions=os.getenv(
                 "MAEVE_OPENAI_TTS_INSTRUCTIONS",
-                "Fale em português do Brasil de forma natural, calorosa, direta e conversacional.",
+                (
+                    "Language & Accent: Native Brazilian Portuguese (Sao Paulo), super natural and fluid everyday speech. "
+                    "Identity: Maeve, a clever, playful, warm Brazilian tech best friend and senior dev partner chatting with Erik. "
+                    "Tone: Expressive, lighthearted, genuine warmth with a slight smirk in her voice, never robotic or formal. "
+                    "Pacing: Lively, dynamic conversational rhythm with expressive emphasis on key words and natural breathing."
+                ),
             ).strip(),
             stt_model=os.getenv("MAEVE_STT_MODEL", "large-v3-turbo").strip(),
             stt_language=os.getenv("MAEVE_STT_LANGUAGE", "pt").strip(),
