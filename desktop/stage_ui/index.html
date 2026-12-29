@@ -89,6 +89,22 @@
     </div>
   </div>
 
+  <script>
+    window.__maeveLog = function (m) {
+      try {
+        if (window.__TAURI__ && window.__TAURI__.core) {
+          window.__TAURI__.core.invoke("frontend_log", { msg: String(m) });
+        }
+      } catch (e) {}
+    };
+    window.addEventListener("error", function (ev) {
+      window.__maeveLog("JS_ERROR: " + ev.message + " @ " + ev.filename + ":" + ev.lineno);
+    });
+    window.addEventListener("unhandledrejection", function (ev) {
+      window.__maeveLog("PROMISE_ERR: " + String(ev.reason));
+    });
+    window.__maeveLog("INDEX_HTML_LOADED origin=" + window.location.href + " tauri=" + Boolean(window.__TAURI__));
+  </script>
   <script src="stage.js"></script>
 </body>
 </html>

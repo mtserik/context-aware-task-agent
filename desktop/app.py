@@ -407,7 +407,7 @@ class MaeveDesktopController:
         )
         self._loop.call_soon_threadsafe(self._start_turn_task, clean, None)
 
-    def _build_stage_bridge(self) -> LocalStageBridge:
+    def _build_stage_bridge(self, port: int = 0) -> LocalStageBridge:
         return LocalStageBridge(
             event_bus=self.event_bus,
             action_handlers={
@@ -430,7 +430,7 @@ class MaeveDesktopController:
                 "input_devices": list_input_devices(),
                 "current_input_device": self.audio.input_device,
             },
-            port=0,
+            port=port,
         )
 
     def _request_quit_from_stage(self) -> None:
@@ -441,10 +441,15 @@ class MaeveDesktopController:
             except Exception:
                 pass
 
-    def start_background_loop(self, start_mic: bool = True, enable_stage_bridge: bool = False) -> int:
+    def start_background_loop(
+        self,
+        start_mic: bool = True,
+        enable_stage_bridge: bool = False,
+        stage_port: int = 0,
+    ) -> int:
         async def _boot():
             if enable_stage_bridge:
-                self.stage_bridge = self._build_stage_bridge()
+                self.stage_bridge = self._build_stage_bridge(port=stage_port)
                 self._stage_ws_port = await self.stage_bridge.start()
                 self._stage_port_ready.set()
             ws_task = asyncio.create_task(self.ws_client.run_forever())
@@ -471,6 +476,51 @@ class MaeveDesktopController:
         if enable_stage_bridge:
             self._stage_port_ready.wait(timeout=5.0)
         return self._stage_ws_port
+
+    def run_headless_stage(self, stage_port: int = 8765) -> None:
+        """
+        Executa somente o motor Python (VAD + Whisper GPU + TTS PCM + /ws/desktop + LocalStageBridge)
+        sem abrir janela própria — modo utilizado como sidecar pelo app nativo Tauri v2 (`Maeve.exe`).
+        """
+        stop_evt = threading.Event()
+        hotkey_stop = threading.Event()
+
+        def _start_hotkey():
+            if os.name != "nt":
+                return
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            if not user32.RegisterHotKey(None, 103, 0x0002 | 0x0004, 0x4D):  # Ctrl+Shift+M
+                return
+            try:
+                msg = wintypes.MSG()
+                while not hotkey_stop.is_set():
+                    if user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+                        if msg.message == 0x0312 and msg.wParam == 103:
+                            self.audio.trigger_listen_or_barge_in()
+                    else:
+                        time.sleep(0.05)
+            finally:
+                user32.UnregisterHotKey(None, 103)
+
+        self._quit_ui_cb = stop_evt.set
+        port = self.start_background_loop(
+            start_mic=True,
+            enable_stage_bridge=True,
+            stage_port=stage_port,
+        )
+        threading.Thread(target=_start_hotkey, daemon=True, name="maeve-headless-hotkey").start()
+        logger.info("🧠 Motor Maeve Headless pronto para Tauri v2 em ws://127.0.0.1:%d", port)
+        try:
+            while not stop_evt.is_set():
+                time.sleep(0.25)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            hotkey_stop.set()
+            self.stop()
 
     def stop(self) -> None:
         self.audio.stop()
@@ -501,9 +551,15 @@ def main() -> None:
     parser.add_argument("--text", type=str, default=None, help="Envia uma mensagem de texto única sem abrir o Orbe/microfone.")
     parser.add_argument(
         "--stage",
-        choices=["web", "orb"],
+        choices=["web", "orb", "headless"],
         default=os.getenv("MAEVE_STAGE_UI", "web").strip().lower(),
-        help="Interface visual: 'web' (Stage 2D WebView2 estilo AIRI) ou 'orb' (Orbe tkinter legado).",
+        help="Interface visual: 'web' (pywebview), 'orb' (tkinter) ou 'headless' (motor para Tauri v2).",
+    )
+    parser.add_argument(
+        "--stage-port",
+        type=int,
+        default=int(os.getenv("MAEVE_STAGE_PORT", "8765")),
+        help="Porta loopback do LocalStageBridge no modo --stage headless (padrão: 8765).",
     )
     args = parser.parse_args()
 
@@ -528,6 +584,10 @@ def main() -> None:
                 return
         except Exception:
             pass
+
+    if args.stage == "headless":
+        controller.run_headless_stage(stage_port=args.stage_port)
+        return
 
     use_web_stage = args.stage == "web"
     if use_web_stage:

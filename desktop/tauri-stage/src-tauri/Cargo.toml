@@ -1,0 +1,18 @@
+[package]
+name = "maeve-desktop"
+version = "1.0.0"
+description = "Maeve Desktop — Stage Visual 2D Nativo (Tauri v2)"
+authors = ["Erik Martins"]
+edition = "2021"
+
+[lib]
+name = "maeve_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

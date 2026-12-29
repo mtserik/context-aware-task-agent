@@ -73,7 +73,7 @@ function loadSprites() {
     img.onload = () => {
       sprites[key] = img;
     };
-    img.src = `assets/maeve_${key}.png?v=${Date.now()}`;
+    img.src = `assets/maeve_${key}.png`;
   }
 }
 
@@ -91,10 +91,19 @@ function sendAction(payload) {
 
 function connectBridge() {
   const url = getWsUrl();
-  const ws = new WebSocket(url);
+  window.__maeveLog?.("WS_CONNECTING: " + url);
+  let ws;
+  try {
+    ws = new WebSocket(url);
+  } catch (err) {
+    window.__maeveLog?.("WS_CTOR_ERR: " + String(err));
+    setTimeout(connectBridge, 1500);
+    return;
+  }
   appState.ws = ws;
 
   ws.onopen = () => {
+    window.__maeveLog?.("WS_OPEN");
     setVisualState("idle");
   };
 
@@ -161,12 +170,20 @@ function clearHideTimer() {
   }
 }
 
+function isTauriRuntime() {
+  return Boolean(window.__TAURI__ && window.__TAURI__.core);
+}
+
 function syncWindowExpansion() {
   const expanded =
     !hudCard.classList.contains("hidden") ||
     !settingsPopover.classList.contains("hidden");
   try {
-    window.pywebview?.api?.set_expanded(expanded);
+    if (isTauriRuntime()) {
+      window.__TAURI__.core.invoke("set_expanded", { expanded }).catch(() => {});
+    } else {
+      window.pywebview?.api?.set_expanded(expanded);
+    }
   } catch {}
 }
 
@@ -427,13 +444,15 @@ async function beginWindowDrag(e, clickTriggersOrb = false) {
   dragState.startScreenX = e.screenX;
   dragState.startScreenY = e.screenY;
   dragState.clickTriggersOrb = clickTriggersOrb;
-  try {
-    const pos = await window.pywebview?.api?.get_position();
-    if (pos) {
-      dragState.winStartX = pos.x;
-      dragState.winStartY = pos.y;
-    }
-  } catch {}
+  if (!isTauriRuntime()) {
+    try {
+      const pos = await window.pywebview?.api?.get_position();
+      if (pos) {
+        dragState.winStartX = pos.x;
+        dragState.winStartY = pos.y;
+      }
+    } catch {}
+  }
 }
 
 window.addEventListener("mousemove", (e) => {
@@ -442,8 +461,18 @@ window.addEventListener("mousemove", (e) => {
   const dy = e.screenY - dragState.startScreenY;
   if (!dragState.moved && Math.hypot(dx, dy) > 5) {
     dragState.moved = true;
+    if (isTauriRuntime()) {
+      // Arraste nativo Win32 (144Hz, multi-monitor DPI-aware) via Tauri v2
+      dragState.active = false;
+      try {
+        window.__TAURI__.window.getCurrentWindow().startDragging().then(() => {
+          window.__TAURI__.core.invoke("save_position").catch(() => {});
+        }).catch(() => {});
+      } catch {}
+      return;
+    }
   }
-  if (dragState.moved) {
+  if (dragState.moved && !isTauriRuntime()) {
     try {
       window.pywebview?.api?.move_to(
         Math.round(dragState.winStartX + dx),
@@ -460,7 +489,13 @@ window.addEventListener("mouseup", () => {
   dragState.active = false;
   dragState.moved = false;
   if (wasMoved) {
-    try { window.pywebview?.api?.save_position(); } catch {}
+    try {
+      if (isTauriRuntime()) {
+        window.__TAURI__.core.invoke("save_position").catch(() => {});
+      } else {
+        window.pywebview?.api?.save_position();
+      }
+    } catch {}
   } else if (shouldTrigger) {
     sendAction({ type: "orb_click" });
   }
@@ -504,7 +539,13 @@ selMic.addEventListener("change", () => {
 
 document.getElementById("btn-quit").addEventListener("click", () => {
   sendAction({ type: "quit" });
-  try { window.pywebview?.api?.close_app(); } catch {}
+  try {
+    if (isTauriRuntime()) {
+      window.__TAURI__.core.invoke("quit_app").catch(() => {});
+    } else {
+      window.pywebview?.api?.close_app();
+    }
+  } catch {}
 });
 
 btnPin.addEventListener("click", () => {
@@ -550,7 +591,20 @@ document.getElementById("quick-input-form").addEventListener("submit", (e) => {
   sendAction({ type: "submit_text", text: txt });
 });
 
-// Boot
+// Boot imediato (antes de qualquer listener opcional do Tauri)
 loadSprites();
 connectBridge();
 requestAnimationFrame(drawAvatarLoop);
+
+// Eventos vindos da Bandeja do Sistema (System Tray) do Tauri v2
+try {
+  if (isTauriRuntime() && window.__TAURI__.event && typeof window.__TAURI__.event.listen === "function") {
+    const p = window.__TAURI__.event.listen("tray_action", (ev) => {
+      const actionType = String(ev.payload || "").trim();
+      if (actionType) {
+        sendAction({ type: actionType });
+      }
+    });
+    if (p && typeof p.catch === "function") p.catch(() => {});
+  }
+} catch {}

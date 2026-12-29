@@ -1,6 +1,11 @@
 """
 Cria atalhos no Windows (Menu Iniciar, Área de Trabalho e Inicialização Automática)
-para abrir o Maeve Desktop silenciosamente sem janela de terminal.
+para abrir o Maeve Desktop.
+
+Prioridade automática:
+1. Executável nativo Tauri v2 (`desktop/tauri-stage/src-tauri/target/release/maeve-desktop.exe`)
+   com System Tray e ícone próprio da Maeve.
+2. Fallback silencioso via `scripts/start_maeve_desktop.vbs` (pywebview) caso o `.exe` ainda não tenha sido compilado.
 
 Uso:
   python scripts/install_windows_shortcut.py                  # Menu Iniciar + Área de Trabalho
@@ -15,10 +20,19 @@ import sys
 
 
 REPO_DIR = Path(__file__).resolve().parent.parent
+TAURI_EXE = REPO_DIR / "desktop" / "tauri-stage" / "src-tauri" / "target" / "release" / "maeve-desktop.exe"
+MAEVE_ICO = REPO_DIR / "desktop" / "tauri-stage" / "src-tauri" / "icons" / "icon.ico"
 VBS_LAUNCHER = REPO_DIR / "scripts" / "start_maeve_desktop.vbs"
 
 
-def _create_lnk(lnk_path: Path, target: str, arguments: str, work_dir: Path, description: str) -> None:
+def _create_lnk(
+    lnk_path: Path,
+    target: str,
+    arguments: str,
+    work_dir: Path,
+    description: str,
+    icon_loc: str,
+) -> None:
     lnk_path.parent.mkdir(parents=True, exist_ok=True)
     ps_script = (
         "$ws = New-Object -ComObject WScript.Shell; "
@@ -27,7 +41,7 @@ def _create_lnk(lnk_path: Path, target: str, arguments: str, work_dir: Path, des
         f"$s.Arguments = '{arguments}'; "
         f"$s.WorkingDirectory = '{str(work_dir)}'; "
         f"$s.Description = '{description}'; "
-        "$s.IconLocation = 'shell32.dll,221'; "
+        f"$s.IconLocation = '{icon_loc}'; "
         "$s.Save()"
     )
     subprocess.run(
@@ -47,17 +61,10 @@ def main() -> None:
     parser.add_argument("--remove-autostart", action="store_true", help="Remover da inicialização automática do Windows.")
     args = parser.parse_args()
 
-    if not VBS_LAUNCHER.exists():
-        print(f"Erro: launcher não encontrado em {VBS_LAUNCHER}")
-        sys.exit(1)
-
     appdata = Path(os.environ["APPDATA"])
     start_menu_lnk = appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Maeve Desktop.lnk"
     startup_lnk = appdata / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Maeve Desktop.lnk"
     desktop_lnk = Path.home() / "Desktop" / "Maeve Desktop.lnk"
-
-    wscript_exe = str(Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "wscript.exe")
-    vbs_arg = f'"{VBS_LAUNCHER}"'
 
     if args.remove_autostart:
         if startup_lnk.exists():
@@ -67,15 +74,30 @@ def main() -> None:
             print("Maeve Desktop não estava na inicialização automática.")
         return
 
-    _create_lnk(start_menu_lnk, wscript_exe, vbs_arg, REPO_DIR, "Maeve Desktop — Assistente de Voz & Visão")
+    icon_loc = str(MAEVE_ICO) if MAEVE_ICO.exists() else "shell32.dll,221"
+
+    if TAURI_EXE.exists():
+        target = str(TAURI_EXE)
+        arguments = ""
+        mode_label = "Tauri v2 nativo (maeve-desktop.exe)"
+    elif VBS_LAUNCHER.exists():
+        target = str(Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "wscript.exe")
+        arguments = f'"{VBS_LAUNCHER}"'
+        mode_label = "Launcher silencioso VBS (pywebview)"
+    else:
+        print("Erro: nenhum executável ou launcher do Maeve Desktop encontrado.")
+        sys.exit(1)
+
+    print(f"Modo selecionado: {mode_label}")
+    _create_lnk(start_menu_lnk, target, arguments, REPO_DIR, "Maeve Desktop — Assistente de Voz & Visão", icon_loc)
     print(f"Atalho criado no Menu Iniciar: {start_menu_lnk}")
 
     if not args.no_desktop and desktop_lnk.parent.exists():
-        _create_lnk(desktop_lnk, wscript_exe, vbs_arg, REPO_DIR, "Maeve Desktop — Assistente de Voz & Visão")
+        _create_lnk(desktop_lnk, target, arguments, REPO_DIR, "Maeve Desktop — Assistente de Voz & Visão", icon_loc)
         print(f"Atalho criado na Área de Trabalho: {desktop_lnk}")
 
     if args.autostart:
-        _create_lnk(startup_lnk, wscript_exe, vbs_arg, REPO_DIR, "Maeve Desktop (Auto-Start)")
+        _create_lnk(startup_lnk, target, arguments, REPO_DIR, "Maeve Desktop (Auto-Start)", icon_loc)
         print(f"Auto-start ativado no Windows: {startup_lnk}")
 
 

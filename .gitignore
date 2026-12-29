@@ -224,3 +224,5 @@ desktop/.venv*/
 desktop/models/
 desktop/*.log*
 desktop/.stage_pos.json
+desktop/tauri-stage/node_modules/
+desktop/tauri-stage/src-tauri/target/
