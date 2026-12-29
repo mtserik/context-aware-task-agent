@@ -588,6 +588,57 @@ class TestVoiceStreamingLatency(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(len(written_blocks) >= 2)
         self.assertEqual(fake_sd.OutputStream.call_count, 1)  # Aberto uma única vez no turno
 
+    async def test_local_stage_bridge_events_and_actions(self):
+        import json
+        import websockets
+        from desktop.events import OrbState, StageEvent, StageEventBus
+        from desktop.stage_bridge import LocalStageBridge, serialize_stage_event
+
+        ev_json = serialize_stage_event(
+            StageEvent(
+                state=OrbState.SPEAKING,
+                rms=0.45678,
+                subtitle="Maeve",
+                text="Fórmula: $\\mathbb{R}^n$",
+                vision_thumbnail_bytes=b"PNGDATA",
+            )
+        )
+        self.assertEqual(ev_json["state"], "speaking")
+        self.assertEqual(ev_json["rms"], 0.4568)
+        self.assertTrue(ev_json["vision_thumbnail_b64"].startswith("data:image/png;base64,"))
+
+        bus = StageEventBus()
+        actions_called = []
+        bridge = LocalStageBridge(
+            event_bus=bus,
+            action_handlers={
+                "orb_click": lambda: actions_called.append("orb_click"),
+                "confirm_decision": lambda cid, ok: actions_called.append((cid, ok)),
+            },
+            get_initial_state=lambda: {"hands_free": False, "muted": False, "input_devices": []},
+            port=0,
+        )
+        port = await bridge.start()
+        try:
+            async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+                init_msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=3))
+                self.assertEqual(init_msg["type"], "init")
+                self.assertFalse(init_msg["hands_free"])
+
+                bus.publish(StageEvent(state=OrbState.SPEAKING, subtitle="Maeve", text="Oi!"))
+                pushed = json.loads(await asyncio.wait_for(ws.recv(), timeout=3))
+                self.assertEqual(pushed["type"], "stage_event")
+                self.assertEqual(pushed["state"], "speaking")
+                self.assertEqual(pushed["text"], "Oi!")
+
+                await ws.send(json.dumps({"type": "orb_click"}))
+                await ws.send(json.dumps({"type": "confirm_decision", "confirm_id": "c1", "approved": True}))
+                await asyncio.sleep(0.05)
+                self.assertIn("orb_click", actions_called)
+                self.assertIn(("c1", True), actions_called)
+        finally:
+            await bridge.stop()
+
 
 if __name__ == "__main__":
     unittest.main()

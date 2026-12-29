@@ -23,6 +23,7 @@ from desktop.config import DesktopConfig
 from desktop.events import OrbState, StageEvent, StageEventBus
 from desktop.orb_ui import ReactiveOrbWindow
 from desktop.risk_gate import RiskTierGate
+from desktop.stage_bridge import LocalStageBridge
 from desktop.stt import FasterWhisperSTT
 from desktop.tts import build_tts_provider
 from desktop.tts_manager import TTSTaskManager, split_sentences_for_tts
@@ -56,6 +57,10 @@ class MaeveDesktopController:
         self._pending_confirms: Dict[str, asyncio.Future] = {}
         self._current_turn_task: Optional[asyncio.Task] = None
         self._turn_id = 0
+        self.stage_bridge: Optional[LocalStageBridge] = None
+        self._stage_port_ready = threading.Event()
+        self._stage_ws_port: int = 0
+        self._quit_ui_cb: Optional[object] = None
 
         self.ws_client = MaeveDesktopWSClient(
             config=config,
@@ -393,8 +398,55 @@ class MaeveDesktopController:
         )
         self._loop.call_soon_threadsafe(self._start_turn_task, prompt, mode)
 
-    def start_background_loop(self, start_mic: bool = True) -> None:
+    def submit_text_prompt(self, text: str) -> None:
+        clean = str(text or "").strip()
+        if not clean or not self._loop:
+            return
+        self.event_bus.publish(
+            StageEvent(state=OrbState.THINKING, subtitle="Você escreveu:", text=clean)
+        )
+        self._loop.call_soon_threadsafe(self._start_turn_task, clean, None)
+
+    def _build_stage_bridge(self) -> LocalStageBridge:
+        return LocalStageBridge(
+            event_bus=self.event_bus,
+            action_handlers={
+                "orb_click": self.audio.trigger_listen_or_barge_in,
+                "interrupt": self.interrupt,
+                "capture_screen": lambda: self.submit_vision_capture("screen"),
+                "capture_webcam": lambda: self.submit_vision_capture("webcam"),
+                "toggle_mute": lambda: self.audio.set_muted(not self.audio.wakeword_muted),
+                "toggle_hands_free": lambda: self.audio.set_hands_free(not self.audio.hands_free_mode),
+                "toggle_voice_barge_in": lambda: self.audio.set_voice_barge_in(not self.audio.voice_barge_in),
+                "select_input_device": self.audio.set_input_device,
+                "confirm_decision": self.resolve_confirmation,
+                "submit_text": self.submit_text_prompt,
+                "quit": self._request_quit_from_stage,
+            },
+            get_initial_state=lambda: {
+                "hands_free": self.audio.hands_free_mode,
+                "voice_barge_in": self.audio.voice_barge_in,
+                "muted": self.audio.wakeword_muted,
+                "input_devices": list_input_devices(),
+                "current_input_device": self.audio.input_device,
+            },
+            port=0,
+        )
+
+    def _request_quit_from_stage(self) -> None:
+        self.stop()
+        if callable(self._quit_ui_cb):
+            try:
+                self._quit_ui_cb()
+            except Exception:
+                pass
+
+    def start_background_loop(self, start_mic: bool = True, enable_stage_bridge: bool = False) -> int:
         async def _boot():
+            if enable_stage_bridge:
+                self.stage_bridge = self._build_stage_bridge()
+                self._stage_ws_port = await self.stage_bridge.start()
+                self._stage_port_ready.set()
             ws_task = asyncio.create_task(self.ws_client.run_forever())
             self.event_bus.emit_state(OrbState.THINKING, subtitle="Carregando Whisper GPU...")
             tts_warmup = getattr(self.tts_provider, "warmup", None)
@@ -416,6 +468,9 @@ class MaeveDesktopController:
             self._loop.run_until_complete(_boot())
 
         threading.Thread(target=_runner, daemon=True).start()
+        if enable_stage_bridge:
+            self._stage_port_ready.wait(timeout=5.0)
+        return self._stage_ws_port
 
     def stop(self) -> None:
         self.audio.stop()
@@ -444,6 +499,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Maeve Desktop Client (Windows)")
     parser.add_argument("--no-wakeword", action="store_true", help="Desativa wake word e usa apenas Push-to-Talk.")
     parser.add_argument("--text", type=str, default=None, help="Envia uma mensagem de texto única sem abrir o Orbe/microfone.")
+    parser.add_argument(
+        "--stage",
+        choices=["web", "orb"],
+        default=os.getenv("MAEVE_STAGE_UI", "web").strip().lower(),
+        help="Interface visual: 'web' (Stage 2D WebView2 estilo AIRI) ou 'orb' (Orbe tkinter legado).",
+    )
     args = parser.parse_args()
 
     config = DesktopConfig.from_env()
@@ -453,7 +514,7 @@ def main() -> None:
         asyncio.run(_run_single_text(controller, args.text))
         return
 
-    # Evita abrir duas instâncias simultâneas do Orbe ao clicar no atalho do Windows
+    # Evita abrir duas instâncias simultâneas do Stage ao clicar no atalho do Windows
     _singleton_handle = None
     if os.name == "nt":
         try:
@@ -467,6 +528,26 @@ def main() -> None:
                 return
         except Exception:
             pass
+
+    use_web_stage = args.stage == "web"
+    if use_web_stage:
+        try:
+            from desktop.webview_stage import WebViewStageWindow
+            import webview  # noqa: F401
+        except Exception as err:
+            logger.warning("WebView2 Stage indisponível (%s) — usando fallback Orbe tkinter.", err)
+            use_web_stage = False
+
+    if use_web_stage:
+        ws_port = controller.start_background_loop(start_mic=True, enable_stage_bridge=True)
+        stage_win = WebViewStageWindow(
+            ws_port=ws_port,
+            on_hotkey=controller.audio.trigger_listen_or_barge_in,
+            on_quit=controller.stop,
+        )
+        controller._quit_ui_cb = stage_win.close
+        stage_win.run()
+        return
 
     controller.start_background_loop(start_mic=True)
 

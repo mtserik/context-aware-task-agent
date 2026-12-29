@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Maeve Stage</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" />
+  <link rel="stylesheet" href="style.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+</head>
+<body>
+  <div id="stage-root" class="state-offline">
+    <!-- Card HUD Glassmorphism (expande à esquerda do avatar) -->
+    <section id="hud-card" class="hud-card hidden" aria-live="polite">
+      <header class="hud-header pywebview-drag-region" data-tauri-drag-region>
+        <div class="hud-title-wrap">
+          <span id="status-dot" class="status-dot"></span>
+          <span id="hud-subtitle" class="hud-subtitle">Maeve</span>
+        </div>
+        <div class="hud-header-actions">
+          <button id="btn-pin" class="icon-btn" title="Fixar / soltar card">📌</button>
+          <button id="btn-close-card" class="icon-btn" title="Fechar card">✕</button>
+        </div>
+      </header>
+
+      <div id="hud-thumb-wrap" class="hud-thumb-wrap hidden">
+        <img id="hud-thumb" alt="Captura visual" />
+      </div>
+
+      <div id="hud-body" class="hud-body"></div>
+
+      <div id="confirm-bar" class="confirm-bar hidden">
+        <button id="btn-confirm-yes" class="confirm-btn yes">Confirmar</button>
+        <button id="btn-confirm-no" class="confirm-btn no">Cancelar</button>
+      </div>
+
+      <form id="quick-input-form" class="quick-input-form">
+        <input
+          id="quick-input"
+          type="text"
+          placeholder="Escrever para Maeve..."
+          autocomplete="off"
+        />
+        <button type="submit" class="send-btn" title="Enviar">↵</button>
+      </form>
+    </section>
+
+    <!-- Painel de configurações rápidas (popover acima do avatar) -->
+    <aside id="settings-popover" class="settings-popover hidden">
+      <div class="settings-title">Maeve Desktop</div>
+      <label class="toggle-row">
+        <input type="checkbox" id="chk-hands-free" />
+        <span>Conversa Contínua (Hands-Free)</span>
+      </label>
+      <label class="toggle-row">
+        <input type="checkbox" id="chk-barge-in" />
+        <span>Interrupção por Voz (Fone)</span>
+      </label>
+      <label class="toggle-row">
+        <input type="checkbox" id="chk-mute" />
+        <span>Silenciar Wake Word "Maeve"</span>
+      </label>
+      <div class="select-row">
+        <label for="sel-mic">Microfone</label>
+        <select id="sel-mic"></select>
+      </div>
+      <div class="settings-footer">
+        <button id="btn-quit" class="danger-btn">Encerrar Maeve</button>
+      </div>
+    </aside>
+
+    <!-- Container do Avatar 2D (arrastável + clicável) -->
+    <div id="avatar-dock" class="avatar-dock">
+      <div class="avatar-toolbar">
+        <button id="btn-mic" class="dock-btn" title="Falar / Interromper (Ctrl+Shift+M)">🎤</button>
+        <button id="btn-stop" class="dock-btn" title="Parar fala">⏹</button>
+        <button id="btn-screen" class="dock-btn" title="Olhar minha tela">📸</button>
+        <button id="btn-webcam" class="dock-btn" title="Olhar webcam (1 frame)">📷</button>
+        <button id="btn-settings" class="dock-btn" title="Configurações">⚙️</button>
+      </div>
+
+      <div id="avatar-frame" class="avatar-frame" title="Clique para falar ou interromper • Arraste pela barra superior">
+        <div class="drag-pill pywebview-drag-region" data-tauri-drag-region title="Arrastar Maeve"></div>
+        <canvas id="avatar-canvas" width="260" height="290"></canvas>
+        <div id="state-badge" class="state-badge">OFFLINE</div>
+      </div>
+    </div>
+  </div>
+
+  <script src="stage.js"></script>
+</body>
+</html>
