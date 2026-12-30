@@ -34,8 +34,13 @@ class MCPAuthMiddleware:
         self.app = app
         self._custom_secret = secret
         self.is_production = (
-            os.getenv("ENVIRONMENT", "development").lower() == "production"
-            or bool(os.getenv("RAILWAY_ENVIRONMENT"))
+            os.getenv("ENVIRONMENT", "development").strip().lower() == "production"
+            or bool(
+                os.getenv("RAILWAY_ENVIRONMENT")
+                or os.getenv("RAILWAY_ENVIRONMENT_NAME")
+                or os.getenv("RAILWAY_PROJECT_ID")
+                or os.getenv("RAILWAY_SERVICE_ID")
+            )
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

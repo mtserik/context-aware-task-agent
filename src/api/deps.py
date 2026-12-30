@@ -13,7 +13,12 @@ api_key_header = APIKeyHeader(name=API_KEY_NAME, auto_error=False)
 def is_production_env() -> bool:
     """Retorna True em produção explícita ou em qualquer deploy no Railway."""
     env_val = (os.getenv("ENVIRONMENT") or ENVIRONMENT or "development").strip().lower()
-    return env_val == "production" or bool(os.getenv("RAILWAY_ENVIRONMENT"))
+    return env_val == "production" or bool(
+        os.getenv("RAILWAY_ENVIRONMENT")
+        or os.getenv("RAILWAY_ENVIRONMENT_NAME")
+        or os.getenv("RAILWAY_PROJECT_ID")
+        or os.getenv("RAILWAY_SERVICE_ID")
+    )
 
 
 async def get_api_key(api_key: str = Security(api_key_header)) -> str:

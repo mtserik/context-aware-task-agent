@@ -20,13 +20,23 @@ from src.services.telegram_bot import TelegramService
 
 class TestSecurityHardening(unittest.TestCase):
     def test_is_production_env_detects_railway_without_environment_var(self):
-        with patch.dict(os.environ, {"ENVIRONMENT": "development", "RAILWAY_ENVIRONMENT": "production"}, clear=False):
+        base_clear = {
+            "ENVIRONMENT": "development",
+            "RAILWAY_ENVIRONMENT": "",
+            "RAILWAY_ENVIRONMENT_NAME": "",
+            "RAILWAY_PROJECT_ID": "",
+            "RAILWAY_SERVICE_ID": "",
+        }
+        with patch.dict(os.environ, {**base_clear, "RAILWAY_ENVIRONMENT": "production"}, clear=False):
             self.assertTrue(is_production_env())
 
-        with patch.dict(os.environ, {"ENVIRONMENT": "production", "RAILWAY_ENVIRONMENT": ""}, clear=False):
+        with patch.dict(os.environ, {**base_clear, "RAILWAY_ENVIRONMENT_NAME": "production"}, clear=False):
             self.assertTrue(is_production_env())
 
-        with patch.dict(os.environ, {"ENVIRONMENT": "development", "RAILWAY_ENVIRONMENT": ""}, clear=False):
+        with patch.dict(os.environ, {**base_clear, "ENVIRONMENT": "production"}, clear=False):
+            self.assertTrue(is_production_env())
+
+        with patch.dict(os.environ, base_clear, clear=False):
             self.assertFalse(is_production_env())
 
     def test_http_api_key_fails_closed_on_railway_when_missing(self):
