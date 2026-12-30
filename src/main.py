@@ -5,7 +5,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from dotenv import load_dotenv
 
+load_dotenv()
+
 from src.agent.engine import MaeveAgent
+from src.api.deps import is_production_env
 from src.services.registry import (
     get_database_service,
     get_telegram_service,
@@ -15,8 +18,6 @@ from src.services.registry import (
 from src.services.reminder_worker import reminder_worker
 from src.services.heartbeat_worker import heartbeat_worker
 from src.api.routes import health_router, chat_router, sync_router, books_router, desktop_ws_router
-
-load_dotenv()
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -96,11 +97,15 @@ async def lifespan(app: FastAPI):
     await shutdown_all_services()
 
 # --- App Initialization (Composition Root) ---
+_is_prod = is_production_env()
 app = FastAPI(
     title="Maeve AI Agent",
     description="Context-Aware Task & Knowledge Orchestrator",
     version="0.4.0",
-    lifespan=lifespan
+    lifespan=lifespan,
+    docs_url=None if _is_prod else "/docs",
+    redoc_url=None if _is_prod else "/redoc",
+    openapi_url=None if _is_prod else "/openapi.json",
 )
 
 # Inbound Route Adapters

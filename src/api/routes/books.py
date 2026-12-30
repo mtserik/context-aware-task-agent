@@ -36,15 +36,23 @@ async def upload_and_ingest_book(
     if not file.filename:
         raise HTTPException(status_code=400, detail="Nome do arquivo inválido.")
 
-    ext = os.path.splitext(file.filename.lower())[1]
+    safe_filename = os.path.basename(file.filename.replace("\\", "/")).strip()
+    if not safe_filename or safe_filename in (".", ".."):
+        raise HTTPException(status_code=400, detail="Nome do arquivo inválido.")
+
+    ext = os.path.splitext(safe_filename.lower())[1]
     if ext not in [".pdf", ".epub", ".mobi"]:
         raise HTTPException(
             status_code=400,
             detail=f"Extensão '{ext}' não suportada. Envie arquivos .pdf ou .epub."
         )
 
-    # Gravação por streaming direto no storage em disco (Zero-Token Ingestion)
-    dest_path = os.path.join(STORAGE_DIR, file.filename)
+    # Gravação por streaming direto no storage em disco (Zero-Token Ingestion) com proteção contra path traversal
+    storage_real = os.path.realpath(STORAGE_DIR)
+    dest_path = os.path.realpath(os.path.join(storage_real, safe_filename))
+    if os.path.commonpath([storage_real, dest_path]) != storage_real:
+        raise HTTPException(status_code=400, detail="Caminho de destino inválido.")
+
     try:
         with open(dest_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
@@ -55,7 +63,7 @@ async def upload_and_ingest_book(
     worker = get_book_worker()
     job_id = worker.submit_job(
         file_path=dest_path,
-        filename=file.filename,
+        filename=safe_filename,
         mode=mode,
         extract_images=extract_images,
         polish_with_llm=polish_with_llm
@@ -64,8 +72,8 @@ async def upload_and_ingest_book(
     return {
         "job_id": job_id,
         "status": "queued",
-        "filename": file.filename,
-        "message": f"Livro '{file.filename}' enfileirado para processamento assíncrono."
+        "filename": safe_filename,
+        "message": f"Livro '{safe_filename}' enfileirado para processamento assíncrono."
     }
 
 @router.post("/ingest_local", status_code=status.HTTP_202_ACCEPTED)

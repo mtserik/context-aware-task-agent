@@ -311,7 +311,7 @@ class TestTelegramMCPParity(unittest.IsolatedAsyncioTestCase):
 
             # Histórico longo (> 4 msgs) para acionar compactação na sessão atual
             long_history = [
-                HumanMessage(content="Vamos desenhar o endpoint de métricas do iFood."),
+                HumanMessage(content="Vamos desenhar o endpoint de métricas do projeto."),
                 AIMessage(content="Combinado, vamos usar o warehouse wh_example_000000."),
                 HumanMessage(content="Salva isso na nota Projetos/Dashboard_iFood.md"),
                 AIMessage(content="Salvo em Projetos/Dashboard_iFood.md."),

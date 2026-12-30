@@ -1,7 +1,11 @@
 """
-Script para processamento em lote dos livros e expansões de D&D 5e.
+Script genérico para processamento em lote de livros e expansões de RPG (ex.: D&D 5e).
 Executa o pipeline Zero-Token, particionamento de capítulos, escrita no Obsidian Vault em Recursos/Livros,
-indexação semântica no Qdrant Cloud e commit/push Git atômico por obra.
+indexação semântica no Qdrant e commit/push Git atômico por obra.
+
+Uso:
+    python scripts/ingest_dnd_batch.py "C:\\caminho\\para\\pasta_pdfs" [filtro_titulo]
+    # ou defina DND_BOOKS_DIR / BOOKS_INPUT_DIR no .env
 """
 import os
 import sys
@@ -16,130 +20,64 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-# Carrega variáveis de ambiente do .env
 project_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(project_root))
-env_path = project_root / ".env"
-load_dotenv(dotenv_path=env_path)
+load_dotenv(dotenv_path=project_root / ".env")
 
 from src.services.registry import get_book_domain_service
 
-DND_BOOKS = [
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dd-5e-guia-de-classe-ninja-biblioteca-elfica.pdf",
-        "title": "D&D 5e - Guia de Classe Ninja"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dd-5e-regras-basicas-dos-mestres-biblioteca-elfica.pdf",
-        "title": "D&D 5e - Regras Básicas dos Mestres"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dd-5e-regras-basicas-dos-jogadores-biblioteca-elfica.pdf",
-        "title": "D&D 5e - Regras Básicas dos Jogadores"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dd-5e-tomo-de-batalha-o-livro-das-nove-espadas-biblioteca-elfica.pdf",
-        "title": "D&D 5e - Tomo de Batalha (O Livro das Nove Espadas)"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\a-mina-perdida-de-phandelver-v1-7.pdf",
-        "title": "D&D 5e - A Mina Perdida de Phandelver"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dd-5e-guia-do-mestre-biblioteca-elfica.pdf",
-        "title": "D&D 5e - Guia do Mestre"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dd-5e-livro-do-jogador-fundo-branco-biblioteca-elfica.pdf",
-        "title": "D&D 5e - Livro do Jogador"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dd-5e-compendio-de-magia-fundo-colorido-biblioteca-elfica.pdf",
-        "title": "D&D 5e - Compêndio de Magias"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dd-5e-os-segredos-que-se-escondem-em-evernura.pdf",
-        "title": "D&D 5e - Os Segredos Que Se Escondem em Evernura"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\old-dd-5e-manual-dos-monstros-biblioteca-elfica.pdf",
-        "title": "D&D 5e - Manual dos Monstros (Edição Legada)"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dd-5e-guia-de-xanathar-para-todas-as-coisas-fundo-colorido-biblioteca-elfica.pdf",
-        "title": "D&D 5e - Guia de Xanathar para Todas as Coisas"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dd-5e-guia-do-volo-para-monstros-v-alta-resolucao-biblioteca-elfica.pdf",
-        "title": "D&D 5e - Guia do Volo para Monstros"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dd-5e-runeterra-league-of-legends-rpg-v-1-01-biblioteca-elfica.pdf",
-        "title": "D&D 5e - Suplemento Runeterra (League of Legends)"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dd-5e-manual-dos-monstros-dd-beyond-2-1-biblioteca-elfica.pdf",
-        "title": "D&D 5e - Manual dos Monstros"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\dampd-5e---livro-do-jogador-2024.pdf",
-        "title": "D&D 5e - Livro do Jogador (2024)"
-    },
-    {
-        "path": r"E:\mtserik\Documents\RPGs\D&D\tashas-cauldron-of-everything.pdf",
-        "title": "D&D 5e - Caldeirão de Todas as Coisas de Tasha"
-    }
-]
 
-async def process_all(single_book: str = None):
+async def process_all(input_dir: Path, title_filter: str | None = None):
+    if not input_dir.exists() or not input_dir.is_dir():
+        print(f"❌ Diretório de entrada inválido: {input_dir}")
+        sys.exit(1)
+
+    pdf_files = sorted(input_dir.rglob("*.pdf"))
+    if title_filter:
+        low = title_filter.lower()
+        pdf_files = [p for p in pdf_files if low in p.stem.lower()]
+
     domain = get_book_domain_service()
-    books = [b for b in DND_BOOKS if single_book is None or single_book in b["title"]]
-    total = len(books)
-    results = []
+    vault_env = os.getenv("OBSIDIAN_VAULT_PATH", "").strip()
+    vault_dir = Path(vault_env) if vault_env else None
 
-    print(f"🚀 Iniciando processamento de {total} obras de D&D 5e...")
+    total = len(pdf_files)
+    results = []
+    print(f"🚀 Iniciando processamento de {total} obra(s) em '{input_dir}'...")
     print("=" * 60)
 
-    for idx, item in enumerate(books, start=1):
-        book_path = item["path"]
-        custom_title = item["title"]
-        p = Path(book_path)
-        if not p.exists():
-            print(f"[{idx}/{total}] ⚠️ Arquivo não encontrado: {book_path}")
-            continue
+    for idx, p in enumerate(pdf_files, start=1):
+        custom_title = p.stem.replace("_", " ").replace("-", " ").strip()
+        if vault_dir:
+            moc_file = vault_dir / "Recursos" / "Livros" / custom_title / f"{custom_title}.md"
+            if moc_file.exists():
+                print(f"[{idx}/{total}] ⏩ Já ingerido anteriormente: '{custom_title}' (MOC existe). Pulando.")
+                continue
 
-        vault_dir = Path(os.getenv("OBSIDIAN_VAULT_PATH", r"E:\mtserik\Documents\MyVault"))
-        moc_file = vault_dir / "Recursos" / "Livros" / custom_title / f"{custom_title}.md"
-        if moc_file.exists():
-            print(f"[{idx}/{total}] ⏩ Já ingerido anteriormente: '{custom_title}' (MOC existe). Pulando.")
-            continue
-
-        print(f"\n[{idx}/{total}] 📖 Processando: '{custom_title}' ({p.stat().st_size / (1024*1024):.1f} MB)")
+        print(f"\n[{idx}/{total}] 📖 Processando: '{p.name}' ({p.stat().st_size / (1024 * 1024):.1f} MB)")
         try:
             res = await domain.ingest_book(
                 file_path=str(p),
-                title=custom_title,
                 mode="rpg",
                 extract_images=True,
                 sync_git=True,
                 sync_vector_db=True,
-                polish_with_llm=False
+                polish_with_llm=False,
             )
             results.append(res)
-            print(f"  ✅ Concluído: '{res['title']}'")
-            print(f"     - Capítulos: {res['chapter_count']}")
-            print(f"     - Anexos/Imagens: {res['attachments_count']}")
-            print(f"     - Vetores Qdrant: {res['vectors_indexed']}")
-            print(f"     - MOC: {res['moc_path']}")
+            print(f"  ✅ Concluído: '{res['title']}' ({res['chapter_count']} caps, {res['vectors_indexed']} vetores)")
         except Exception as e:
-            print(f"  ❌ Erro ao processar '{custom_title}': {e}")
-            import traceback
-            traceback.print_exc()
+            print(f"  ❌ Erro ao processar '{p.name}': {e}")
 
     print("\n" + "=" * 60)
     print(f"🏁 Processamento finalizado! {len(results)}/{total} livros ingeridos com sucesso.")
     return results
 
+
 if __name__ == "__main__":
-    target = sys.argv[1] if len(sys.argv) > 1 else None
-    asyncio.run(process_all(target))
+    raw_dir = sys.argv[1] if len(sys.argv) > 1 else (os.getenv("DND_BOOKS_DIR") or os.getenv("BOOKS_INPUT_DIR") or "")
+    if not raw_dir.strip():
+        print("Uso: python scripts/ingest_dnd_batch.py <pasta_dos_pdfs> [filtro_opcional]")
+        sys.exit(1)
+    filt = sys.argv[2] if len(sys.argv) > 2 else None
+    asyncio.run(process_all(Path(raw_dir.strip()), filt))

@@ -2,8 +2,16 @@
 -- Este script configura o acesso granular aos dados baseando-se no user_id.
 
 -- 1. Habilitar RLS em todas as tabelas
-ALTER TABLE threads ENABLE ROW LEVEL SECURITY;
-ALTER TABLE user_preferences ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS threads ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS user_preferences ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS reminders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS user_insights ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS chat_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS agent_jobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS checkpoints ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS checkpoint_blobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS checkpoint_writes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE IF EXISTS checkpoint_migrations ENABLE ROW LEVEL SECURITY;
 
 -- Nota: As tabelas criadas automaticamente pelo LangGraph (checkpoints, etc) 
 -- também devem ter RLS habilitado se forem expostas via API PostgREST.

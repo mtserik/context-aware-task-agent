@@ -1,5 +1,6 @@
 import os
 import re
+import hmac
 import asyncio
 import logging
 import tempfile
@@ -169,6 +170,21 @@ class TelegramService:
         if not self.token:
             logging.error("TELEGRAM_BOT_TOKEN não encontrado no ambiente.")
 
+    def _is_user_authorized(self, user_id: str) -> bool:
+        """
+        Valida o remetente contra TELEGRAM_ALLOWED_USER_ID (fail-closed).
+        Como o bot do Telegram recebe mensagens da internet pública, nunca permite acesso
+        sem um TELEGRAM_ALLOWED_USER_ID explicitamente configurado.
+        """
+        allowed = (self.allowed_user_id or os.getenv("TELEGRAM_ALLOWED_USER_ID") or "").strip()
+        if not allowed:
+            logging.error(
+                "🚫 [Telegram Auth] TELEGRAM_ALLOWED_USER_ID não configurado — bloqueando usuário %s.",
+                user_id,
+            )
+            return False
+        return hmac.compare_digest(str(user_id).strip(), allowed)
+
     def _schedule_previous_session_extraction(
         self,
         user_id: str,
@@ -200,7 +216,7 @@ class TelegramService:
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handler para o comando /start."""
         user_id = str(update.effective_user.id)
-        if self.allowed_user_id and user_id != self.allowed_user_id:
+        if not self._is_user_authorized(user_id):
             await update.message.reply_text("Sinto muito, mas não estou autorizada a conversar com você.")
             return
 
@@ -212,7 +228,7 @@ class TelegramService:
     async def diario_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Handler para o comando /diario — inicia o ritual de reflexão noturna."""
         user_id = str(update.effective_user.id)
-        if self.allowed_user_id and user_id != self.allowed_user_id:
+        if not self._is_user_authorized(user_id):
             await update.message.reply_text("Sinto muito, mas não estou autorizada a conversar com você.")
             return
 
@@ -225,7 +241,7 @@ class TelegramService:
         """Handler para o comando /novo (e /reset) — inicia uma nova sessão limpa no Telegram."""
         user_id = str(update.effective_user.id)
         chat_id = str(update.effective_chat.id)
-        if self.allowed_user_id and user_id != self.allowed_user_id:
+        if not self._is_user_authorized(user_id):
             await update.message.reply_text("Sinto muito, mas não estou autorizada a conversar com você.")
             return
 
@@ -318,7 +334,7 @@ class TelegramService:
     async def change_voice_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Comando /voz para escolher a voz do assistente."""
         user_id = str(update.effective_user.id)
-        if self.allowed_user_id and user_id != self.allowed_user_id:
+        if not self._is_user_authorized(user_id):
             return
 
         keyboard = [
@@ -342,7 +358,7 @@ class TelegramService:
         """Processa a escolha da voz via botões."""
         query = update.callback_query
         user_id = str(query.from_user.id)
-        if self.allowed_user_id and user_id != self.allowed_user_id:
+        if not self._is_user_authorized(user_id):
             await query.answer("Acesso não autorizado.", show_alert=True)
             return
 
@@ -487,8 +503,8 @@ class TelegramService:
         """Encaminha as mensagens de texto para o MaeveAgent."""
         user_id = str(update.effective_user.id)
         
-        # Trava de segurança
-        if self.allowed_user_id and user_id != self.allowed_user_id:
+        # Trava de segurança (fail-closed)
+        if not self._is_user_authorized(user_id):
             return
 
         await self._process_text(update.message.text, update, context)
@@ -498,8 +514,8 @@ class TelegramService:
         user_id = str(update.effective_user.id)
         chat_id = str(update.effective_chat.id)
         
-        # Trava de segurança
-        if self.allowed_user_id and user_id != self.allowed_user_id:
+        # Trava de segurança (fail-closed)
+        if not self._is_user_authorized(user_id):
             return
 
         status_msg = await update.message.reply_text("Ouvindo... 🎙️")
@@ -552,7 +568,7 @@ class TelegramService:
     async def handle_document(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Processa documentos (.pdf, .docx, .txt, etc.), extrai texto e envia para a Maeve."""
         user_id = str(update.effective_user.id)
-        if self.allowed_user_id and user_id != self.allowed_user_id:
+        if not self._is_user_authorized(user_id):
             return
 
         doc = update.message.document

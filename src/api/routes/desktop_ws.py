@@ -8,6 +8,7 @@ Suporta:
   para que a síntese de voz comece antes mesmo de o LLM terminar a resposta completa.
 """
 import asyncio
+import hmac
 import inspect
 import logging
 import os
@@ -18,6 +19,7 @@ from typing import Any, Dict, List, Set
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from src.agent.engine import build_multimodal_human_message, extract_text_from_message
+from src.api.deps import is_production_env
 from src.domain.tts_sanitizer import sanitize_for_tts
 from src.services.registry import get_desktop_bridge, get_maeve_agent, get_session_service
 
@@ -84,28 +86,27 @@ class SentenceStreamBuffer:
 
 
 def _is_ws_authorized(websocket: WebSocket) -> bool:
-    """Valida API Key via header X-API-Key, Authorization Bearer ou query ?token=."""
+    """Valida API Key via header X-API-Key, Authorization Bearer ou query ?token= (fail-closed em prod/Railway)."""
     expected_key = (os.getenv("API_KEY") or "").strip()
-    environment = (os.getenv("ENVIRONMENT") or "development").lower()
 
     if not expected_key:
-        if environment == "production":
-            logger.error("API_KEY não configurada em produção — bloqueando /ws/desktop.")
+        if is_production_env():
+            logger.error("API_KEY não configurada em produção/Railway — bloqueando /ws/desktop.")
             return False
         return True
 
     header_key = (websocket.headers.get("x-api-key") or "").strip()
-    if header_key == expected_key:
+    if header_key and hmac.compare_digest(header_key, expected_key):
         return True
 
     auth_header = (websocket.headers.get("authorization") or "").strip()
     if auth_header.lower().startswith("bearer "):
         bearer = auth_header[7:].strip()
-        if bearer == expected_key:
+        if bearer and hmac.compare_digest(bearer, expected_key):
             return True
 
     query_token = (websocket.query_params.get("token") or "").strip()
-    if query_token == expected_key:
+    if query_token and hmac.compare_digest(query_token, expected_key):
         return True
 
     return False

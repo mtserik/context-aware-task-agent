@@ -343,7 +343,7 @@ class PDFBookParser(BaseBookParser):
         """Remove marcas d'água de compra digital (ex: nome e email do comprador)."""
         lines = []
         for line in text.splitlines():
-            # Linha com email de comprador (ex: 'Erik Martins erik.stos.mts@gmail.com')
+            # Linha com email de comprador (ex: 'Nome Sobrenome comprador@exemplo.com')
             if re.search(r'[\w\.-]+@[\w\.-]+\.\w+', line) and len(line.strip()) < 80:
                 continue
             lines.append(line)

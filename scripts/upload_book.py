@@ -18,11 +18,15 @@ from dotenv import load_dotenv
 env_path = Path(__file__).resolve().parent.parent / ".env"
 load_dotenv(dotenv_path=env_path)
 
-API_URL = os.getenv("MAEVE_API_URL", "https://your-app.up.railway.app").rstrip("/")
+API_URL = os.getenv("MAEVE_API_URL", "").strip().rstrip("/")
 API_KEY = os.getenv("API_KEY")
-VAULT_PATH = os.getenv("OBSIDIAN_VAULT_PATH", r"E:\mtserik\Documents\MyVault")
+VAULT_PATH = os.getenv("OBSIDIAN_VAULT_PATH", "").strip()
 
 def upload_and_monitor(file_path: str, polish_with_llm: bool = False, extract_images: bool = True):
+    if not API_URL:
+        print("❌ Erro: Defina MAEVE_API_URL no .env antes de enviar livros.")
+        sys.exit(1)
+
     path = Path(file_path)
     if not path.exists():
         print(f"❌ Erro: Arquivo não encontrado: {file_path}")
